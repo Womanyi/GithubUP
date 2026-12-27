@@ -17,13 +17,25 @@ internal static class Program
         Directory.CreateDirectory(TempRoot);
         Environment.SetEnvironmentVariable("GITHUBUP_DATA_DIR", Path.Combine(TempRoot, "default-data"));
 
-        TestGit = Environment.GetEnvironmentVariable("GITHUBUP_GIT_PATH") ?? @"D:\我的资料\deepseekWork\运行库和sdk\Git\cmd\git.exe";
+        // 优先使用工作区工具链里的独立 Git（带 git-lfs），不回退到已安装的 GithubUP 应用目录。
+        TestGit = @"D:\我的资料\deepseekWork\运行库和sdk\Git\cmd\git.exe";
+        if (!File.Exists(TestGit))
+        {
+            TestGit = Environment.GetEnvironmentVariable("GITHUBUP_GIT_PATH") ?? "git";
+        }
+
         if (!File.Exists(TestGit))
         {
             TestGit = "git";
         }
 
         Environment.SetEnvironmentVariable("GITHUBUP_GIT_PATH", TestGit);
+        var testSevenZip = @"D:\我的资料\deepseekWork\运行库和sdk\7zip-full\7z.exe";
+        if (File.Exists(testSevenZip))
+        {
+            Environment.SetEnvironmentVariable("GITHUBUP_7Z_PATH", testSevenZip);
+        }
+
         Console.WriteLine($"临时测试目录：{TempRoot}");
         Console.WriteLine($"测试用 git：{TestGit}");
         var tests = new List<(string Name, Func<Task> Run)>();
@@ -53,6 +65,7 @@ internal static class Program
         {
             Environment.SetEnvironmentVariable("GITHUBUP_DATA_DIR", null);
             Environment.SetEnvironmentVariable("GITHUBUP_GIT_PATH", null);
+            Environment.SetEnvironmentVariable("GITHUBUP_7Z_PATH", null);
             DeleteDirHard(TempRoot);
             Console.WriteLine("测试临时目录已清理。");
         }
@@ -86,6 +99,36 @@ internal static class Program
 
         psi.Environment["GIT_TERMINAL_PROMPT"] = "0";
         psi.Environment["GIT_CONFIG_NOSYSTEM"] = "1";
+        using var p = Process.Start(psi)!;
+        var stdout = p.StandardOutput.ReadToEndAsync();
+        var stderr = p.StandardError.ReadToEndAsync();
+        await p.WaitForExitAsync();
+        return (p.ExitCode, await stdout, await stderr);
+    }
+
+    public static Task<(int ExitCode, string StdOut, string StdErr)> RunSevenZipAsync(string cwd, params string[] args)
+    {
+        return RunToolAsync(Environment.GetEnvironmentVariable("GITHUBUP_7Z_PATH") ?? @"D:\我的资料\deepseekWork\运行库和sdk\7zip-full\7z.exe", cwd, args);
+    }
+
+    private static async Task<(int ExitCode, string StdOut, string StdErr)> RunToolAsync(string fileName, string cwd, string[] args)
+    {
+        var psi = new ProcessStartInfo
+        {
+            FileName = fileName,
+            WorkingDirectory = cwd,
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            CreateNoWindow = true,
+            StandardOutputEncoding = new UTF8Encoding(false),
+            StandardErrorEncoding = new UTF8Encoding(false),
+        };
+        foreach (var a in args)
+        {
+            psi.ArgumentList.Add(a);
+        }
+
         using var p = Process.Start(psi)!;
         var stdout = p.StandardOutput.ReadToEndAsync();
         var stderr = p.StandardError.ReadToEndAsync();

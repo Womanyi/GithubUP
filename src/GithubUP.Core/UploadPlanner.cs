@@ -34,6 +34,8 @@ public sealed class UploadPlan
     public long TotalBytes { get; set; }
     public List<PlanFile> Files { get; set; } = new();
     public List<PlanAsset> Assets { get; set; } = new();
+    /// <summary>超过 100 MiB、但在 Git LFS 单文件上限内，将通过 Git LFS 提交的文件。</summary>
+    public List<string> LargeFilesForLfs { get; set; } = new();
     public List<string> SensitiveFiles { get; set; } = new();
     public List<string> TooLargeFiles { get; set; } = new();
     public List<string> Conflicts { get; set; } = new();
@@ -45,19 +47,22 @@ public sealed class UploadPlan
 public sealed class UploadPlanner
 {
     public const long DefaultMaxFileBytes = 100L * 1024 * 1024;
+    public const long DefaultMaxLfsFileBytes = 2L * 1024 * 1024 * 1024;
     public const long DefaultMaxReleaseAssetBytes = 2L * 1024 * 1024 * 1024;
     private const int MaxIgnoredPathSamples = 400;
 
     private readonly IgnoreMatcher _matcher;
     private readonly long _maxFileBytes;
     private readonly long _maxReleaseAssetBytes;
+    private readonly long _maxLfsFileBytes;
     private readonly string _dataDir;
 
-    public UploadPlanner(IgnoreMatcher matcher, long maxFileBytes = DefaultMaxFileBytes, long maxReleaseAssetBytes = DefaultMaxReleaseAssetBytes, string? dataDir = null)
+    public UploadPlanner(IgnoreMatcher matcher, long maxFileBytes = DefaultMaxFileBytes, long maxReleaseAssetBytes = DefaultMaxReleaseAssetBytes, string? dataDir = null, long maxLfsFileBytes = 0)
     {
         _matcher = matcher;
         _maxFileBytes = maxFileBytes;
         _maxReleaseAssetBytes = maxReleaseAssetBytes;
+        _maxLfsFileBytes = maxLfsFileBytes;
         _dataDir = Path.GetFullPath(dataDir ?? AppPaths.DataDir).TrimEnd('\\', '/');
     }
 
@@ -150,10 +155,7 @@ public sealed class UploadPlanner
                 plan.IncludedPaths.Add(name);
                 plan.TotalBytes += size;
                 CheckSensitive(plan, name);
-                if (request.Mode == UploadMode.Quick && size > _maxFileBytes)
-                {
-                    plan.TooLargeFiles.Add(name);
-                }
+                ClassifyLargeFile(plan, request.Mode, name, size);
 
                 if (request.Mode == UploadMode.Release)
                 {
@@ -179,7 +181,7 @@ public sealed class UploadPlanner
                     continue;
                 }
 
-                var key = request.Mode == UploadMode.Release ? folderName + ".zip" : folderName;
+                var key = request.Mode == UploadMode.Release ? (request.MergeReleaseFolders ? folderName + ".zip" : folderName + "/") : folderName;
                 if (!CheckTopName(plan, roots, key, "文件夹", full))
                 {
                     continue;
@@ -192,9 +194,31 @@ public sealed class UploadPlanner
                 }
 
                 WalkDirectory(full, folderName, request.Mode, plan, asset);
-                if (asset is not null && asset.Files.Count > 0)
+                if (asset is not null && request.MergeReleaseFolders && asset.Files.Count > 0)
                 {
                     plan.Assets.Add(asset);
+                }
+                else if (asset is not null && !request.MergeReleaseFolders)
+                {
+                    // 非合并传输：文件夹内的每个文件各自成为一个 Release 附件，名称用 __ 表示目录层级。
+                    foreach (var f in asset.Files)
+                    {
+                        var inside = f.RelativePath.Length > folderName.Length ? f.RelativePath[(folderName.Length + 1)..] : f.RelativePath;
+                        var assetName = folderName + "__" + inside.Replace("/", "__");
+                        if (System.Text.Encoding.UTF8.GetByteCount(assetName) > 240)
+                        {
+                            plan.Errors.Add($"非合并传输的附件名过长（超过 240 字节）：{assetName}。可减少嵌套或改用合并为 zip 的方式。");
+                            continue;
+                        }
+
+                        if (plan.Assets.Any(a => string.Equals(a.AssetName, assetName, StringComparison.OrdinalIgnoreCase)))
+                        {
+                            plan.Conflicts.Add($"重名冲突：非合并传输的附件名 {assetName} 重复（来自 {f.RelativePath}）。请调整文件名或改用合并为 zip。");
+                            continue;
+                        }
+
+                        plan.Assets.Add(new PlanAsset { AssetName = assetName, DisplayName = f.RelativePath, IsFolder = false, SourcePath = f.SourcePath, Size = f.Size, Files = new List<PlanFile> { f } });
+                    }
                 }
             }
         }
@@ -302,10 +326,7 @@ public sealed class UploadPlanner
                 asset?.Files.Add(file);
                 plan.TotalBytes += size;
                 CheckSensitive(plan, rel);
-                if (mode == UploadMode.Quick && size > _maxFileBytes)
-                {
-                    plan.TooLargeFiles.Add(rel);
-                }
+                ClassifyLargeFile(plan, mode, rel, size);
             }
         }
     }
@@ -324,7 +345,14 @@ public sealed class UploadPlanner
             {
                 var sample = string.Join("、", plan.TooLargeFiles.Take(3));
                 var more = plan.TooLargeFiles.Count > 3 ? $" 等 {plan.TooLargeFiles.Count} 个" : string.Empty;
-                plan.Errors.Add($"超过 100MB 的文件不能放进普通 Git 提交：{sample}{more}。需要 Git LFS 或改为 Release 上传。");
+                if (_maxLfsFileBytes > 0)
+                {
+                    plan.Errors.Add($"超过 2GB 的文件无法通过 GitHub 普通 Git 或 Git LFS 提交：{sample}{more}。可改用 Release 模式：超过 2GB 的 Release 附件会自动转为仅存储 7z 分卷（每卷 2000MB）上传。");
+                }
+                else
+                {
+                    plan.Errors.Add($"超过 100MB（100 MiB = 104,857,600 字节）的文件不能放进普通 Git 提交：{sample}{more}。恰好 100 MiB 及以下可以上传；更大的文件需要 Git LFS 或改为 Release 上传。");
+                }
             }
         }
         else if (mode == UploadMode.Release)
@@ -340,10 +368,7 @@ public sealed class UploadPlanner
                 plan.Errors.Add("没有可上传的文件：所选内容全部被忽略或文件夹为空。");
             }
 
-            foreach (var asset in plan.Assets.Where(a => a.Size > _maxReleaseAssetBytes))
-            {
-                plan.Errors.Add($"Release 附件 {asset.AssetName} 的大小超过 GitHub 的 2GB 单附件上限。");
-            }
+            // 超过 GitHub 单附件 2GB 上限的附件不再拒绝：执行阶段会自动转为仅存储 7z 分卷（每卷 2000MB）再上传。
         }
     }
 
@@ -357,6 +382,23 @@ public sealed class UploadPlanner
 
         roots[key] = (kind, full);
         return true;
+    }
+
+    private void ClassifyLargeFile(UploadPlan plan, UploadMode mode, string relativePath, long size)
+    {
+        if (mode != UploadMode.Quick || size <= _maxFileBytes)
+        {
+            return;
+        }
+
+        if (_maxLfsFileBytes > 0 && size <= _maxLfsFileBytes)
+        {
+            plan.LargeFilesForLfs.Add(relativePath);
+        }
+        else
+        {
+            plan.TooLargeFiles.Add(relativePath);
+        }
     }
 
     private static void CheckSensitive(UploadPlan plan, string rel)

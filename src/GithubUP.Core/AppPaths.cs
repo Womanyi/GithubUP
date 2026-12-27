@@ -4,7 +4,7 @@ namespace GithubUP.Core;
 public static class AppPaths
 {
     public const string AppName = "GithubUP";
-    public const string Version = "0.3.0";
+    public const string Version = "0.4.0";
     public const string Author = "ManYi（LuLu）";
     public const string AuthorEmail = "womanyi2023@outlook.com";
     public const string License = "GPL-3.0-or-later";
@@ -37,6 +37,8 @@ public static class AppPaths
     public static string ServerStateFile => Path.Combine(DataDir, "server.json");
     public static string LogsDir => Path.Combine(DataDir, "logs");
     public static string BundledGit => Path.Combine(BaseDir, "git", "cmd", "git.exe");
+    /// <summary>随安装包内置的 7-Zip 命令行（仅用于把 Release 超大附件打成仅存储分卷）。</summary>
+    public static string BundledSevenZip => Path.Combine(BaseDir, "tools", "7z", "7z.exe");
     public static string BundledExtensionDir => Path.Combine(BaseDir, "extensions", ExtensionFolderName);
     public static string AskPassPath => Path.Combine(BaseDir, "GithubUP.AskPass.exe");
 

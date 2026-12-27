@@ -41,6 +41,8 @@ public partial class SettingsPage : UserControl, INavigable
         DefaultPublicCheck.IsChecked = s.DefaultPublic;
         WorkDirBox.Text = s.WorkDir;
         DeleteTempCheck.IsChecked = s.DeleteTempAfterSuccess;
+        LfsCheck.IsChecked = s.UseLfsForLargeFiles;
+        ReleaseMergeCheck.IsChecked = s.ReleaseMergeFolders;
         ExtraIgnoresBox.Text = s.ExtraIgnores;
         AuthorNameBox.Text = s.CommitAuthorName;
         AuthorEmailBox.Text = s.CommitAuthorEmail;
@@ -150,6 +152,8 @@ public partial class SettingsPage : UserControl, INavigable
         s.DefaultPublic = DefaultPublicCheck.IsChecked == true;
         s.WorkDir = workDir;
         s.DeleteTempAfterSuccess = DeleteTempCheck.IsChecked == true;
+        s.UseLfsForLargeFiles = LfsCheck.IsChecked == true;
+        s.ReleaseMergeFolders = ReleaseMergeCheck.IsChecked == true;
         s.ExtraIgnores = (ExtraIgnoresBox.Text ?? string.Empty).Replace("\r\n", "\n");
         s.CommitAuthorName = AuthorNameBox.Text.Trim();
         s.CommitAuthorEmail = email;

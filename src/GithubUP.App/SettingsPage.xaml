@@ -75,12 +75,14 @@
                             </Grid>
                         </StackPanel>
                     </Grid>
-                    <StackPanel Orientation="Horizontal" Margin="0,12,0,0">
+                    <WrapPanel Margin="0,12,0,0">
                         <CheckBox x:Name="DefaultPublicCheck" Content="新建仓库默认公开（取消勾选则默认私人）" Foreground="{StaticResource TextBrush}" FontSize="13"/>
                         <CheckBox x:Name="DeleteTempCheck" Content="成功后删除临时副本" Foreground="{StaticResource TextBrush}" FontSize="13" Margin="26,0,0,0"/>
-                    </StackPanel>
+                        <CheckBox x:Name="LfsCheck" Content="超过 100 MiB 的文件用 Git LFS 上传（快速上传/同步/仓库页；需 LFS 额度）" Foreground="{StaticResource TextBrush}" FontSize="13" Margin="26,7,0,0"/>
+                        <CheckBox x:Name="ReleaseMergeCheck" Content="发布附件时把文件夹合并为单个 .zip（取消 = 非合并传输，逐个文件上传）" Foreground="{StaticResource TextBrush}" FontSize="13" Margin="0,7,26,0"/>
+                    </WrapPanel>
                     <TextBlock Style="{StaticResource Muted}" Margin="1,7,0,0" FontSize="12"
-                               Text="「默认公开」只影响新建仓库；已存在的仓库沿用其现有可见性。私人仓库仅自己和被邀请的人可见。"/>
+                               Text="「默认公开」只影响新建仓库；已存在的仓库沿用其现有可见性。私人仓库仅自己和被邀请的人可见。开启 Git LFS 后，超过 100 MiB（最多 2GB）的文件会通过 Git LFS 提交，占用 GitHub LFS 存储/带宽额度，超额时 GitHub 会拒绝；关闭后超过 100 MiB 不能进入普通 Git 仓库，可改用 Release 附件（单附件上限 2GB）。"/>
                 </StackPanel>
             </Border>
 

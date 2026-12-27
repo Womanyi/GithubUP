@@ -2,7 +2,7 @@
 
 DeepSeek Harness 扩展：让会话里的工具 `github_up` 把文件与文件夹直接交给本机 **GithubUP** 上传。
 
-- 显示名：Dsh-GitHub-UP　版本：0.3.0
+- 显示名：Dsh-GitHub-UP　版本：0.4.0
 - 包名：`@local/dsh-github-up`　行 id：`dsh-github-up`
 - 开发者：ManYi（LuLu）　邮箱：womanyi2023@outlook.com
 - 许可证：GPL-3.0-or-later
@@ -17,7 +17,7 @@ DeepSeek Harness 扩展：让会话里的工具 `github_up` 把文件与文件�
 2. 把 `@local/dsh-github-up` 加入该配置的启用列表；
 3. 把 `GithubUP.exe` 的完整路径、回环端口与配对口令写入 `%AppData%\GithubUP\extension.json`。
 
-然后新开一个 DSH 会话，就能看到工具 `github_up`。0.3.0 起除上传外，还支持 `action`：`repo.get/repo.update/repo.delete/repo.upload`、`file.read/file.write/file.delete`、`branch.create/branch.delete`、`release.list/release.create/release.update/release.delete/release.delete_asset`；`repo.upload` 可把本机文件与文件夹一次提交上传到仓库指定分支的目录；详见 [docs/DETAIL.md](docs/DETAIL.md)。
+然后新开一个 DSH 会话，就能看到工具 `github_up`。0.4.0 起除上传外，还支持 `action`：`repo.get/repo.update/repo.delete/repo.upload`、`file.read/file.write/file.delete`、`branch.create/branch.delete`、`release.list/release.create/release.update/release.delete/release.delete_asset`；`repo.upload` 可把本机文件与文件夹一次提交上传到仓库指定分支的目录；`repo.upload`、`quick`、`sync` 超过 100 MiB（至 2GB）的文件在设置开启时自动使用 Git LFS；`mode=release` 新增 `mergeFolders=false` 非合并逐个文件上传，超过 2GB 的 Release 附件自动转为每卷 2000MB 的仅存储 7z 分卷上传；详见 [docs/DETAIL.md](docs/DETAIL.md)。下载仓库文件/文件夹请使用 GithubUP 的「仓库」页。
 
 ## 它不做什么
 

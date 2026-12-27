@@ -344,6 +344,11 @@ public sealed class GitRunner
             return new UploadException("diverged", $"{action}被 GitHub 拒绝：远程分支有本地没有的提交（分支已分歧）。本工具不会强推；请先拉取并合并，或改用其他分支。", detail);
         }
 
+        if (lower.Contains("git lfs") || lower.Contains("lfs object") || lower.Contains("lfs/objects") || lower.Contains("batch response") || lower.Contains("data quota") || lower.Contains("lfs: ") || lower.Contains("smudge filter lfs failed") || lower.Contains("filter-process"))
+        {
+            return new UploadException("lfs_failed", $"{action}失败：Git LFS 对象上传失败。可能是 GitHub LFS 存储/带宽额度不足、令牌缺少 LFS 权限或网络中断。可到 GitHub 设置查看 LFS 用量，或在「设置」中关闭大文件 Git LFS 后改用 Release 附件（单附件最大 2GB）。", detail);
+        }
+
         if (lower.Contains("authentication failed") || lower.Contains("invalid username or password") || lower.Contains("invalid username or token") || lower.Contains("could not read username") || lower.Contains("could not read password") || lower.Contains("terminal prompts disabled") || lower.Contains("the requested url returned error: 401") || lower.Contains("the requested url returned error: 403") || lower.Contains("permission denied") || lower.Contains("access denied") || lower.Contains("repository not found"))
         {
             return new UploadException("auth", $"{action}失败：GitHub 认证或权限不足。请确认令牌有效、包含 Contents 写权限（以及创建仓库所需的权限），并且目标仓库存在。", detail);
@@ -356,7 +361,7 @@ public sealed class GitRunner
 
         if (lower.Contains("file is larger than") || lower.Contains("exceeds") && lower.Contains("limit") || lower.Contains("large files") || lower.Contains("gh001") || lower.Contains("gh013"))
         {
-            return new UploadException("too_large", $"{action}失败：文件超过 GitHub 的大小限制。单文件超过 100MB 不能用普通 Git 提交，需要 Git LFS 或改为 Release。", detail);
+            return new UploadException("too_large", $"{action}失败：文件超过 GitHub 的大小限制。GitHub 普通 Git 仓库的硬上限是单文件 100 MiB（104,857,600 字节）；超过它不能用普通 Git 提交，需要 Git LFS 或改为 Release 附件。", detail);
         }
 
         if (lower.Contains("not a git repository"))

@@ -1,4 +1,5 @@
 using System.IO.Compression;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using GithubUP.Core;
@@ -17,6 +18,11 @@ internal static class IntegrationTests
         add("仓库同步：本地与远程分歧时停止，远程保持不变", SyncDiverged);
         add("取消任务：取消令牌贯穿 HTTP 调用，状态为已取消", CancelTask);
         add("发布附件（整合）：文件夹打 zip、同名自动改名、不覆盖旧附件、临时 zip 清理", ReleaseIntegration);
+        add("发布附件（非合并传输）：文件夹内每个文件作为独立附件、转义名、忽略规则、同名改名、字节一致", ReleaseNonMergedIntegration);
+        add("Release 自动分卷（真实 7-Zip）：超过阈值转仅存储 7z 分卷、整组改名/覆盖、解压还原", ReleaseAutoSplitIntegration);
+        add("回环 /v1/tasks：mergeFolders=false 非合并逐个文件，省略时仍合并为 zip", LoopbackReleaseMergeOption);
+        add("Git LFS（仓库同步，真实 git）：大文件写入指针与 .gitattributes，对象推入远程", SyncLfsIntegration);
+        add("Git LFS（快速上传，真实 git）：临时仓库自动 track、提交指针并推送对象", QuickLfsIntegration);
         add("回环 + 快速上传：完整走通 /v1/tasks、轮询进度与 /v1/tasks/{id}/log", LoopbackTaskEndToEnd);
         add("扩展状态：启用、配对、口令失效提示", ExtensionStatus);
     }
@@ -33,7 +39,7 @@ internal static class IntegrationTests
         public TaskManager Tasks { get; }
         public readonly string Token = "ghp_IntegrationToken1234567890abcdefghij";
 
-        public Env(string name, Action<AppSettings>? tweak = null)
+        public Env(string name, Action<AppSettings>? tweak = null, long lfsThresholdBytes = UploadPlanner.DefaultMaxFileBytes, long releaseSplitThresholdBytes = UploadPlanner.DefaultMaxReleaseAssetBytes, string releaseSplitVolumeSize = SplitArchiveService.DefaultVolumeSize)
         {
             Root = Path.Combine(Program.TempRoot, "integration", name);
             Program.DeleteDirHard(Root);
@@ -51,7 +57,7 @@ internal static class IntegrationTests
             Settings.Save(s);
             History = new HistoryService(Path.Combine(DataDir, "history.json"));
             Log = new LogService(null, Path.Combine(DataDir, "logs"));
-            Tasks = new TaskManager(Accounts, Settings, History, Log, new GitRunner(), _ => Fake);
+            Tasks = new TaskManager(Accounts, Settings, History, Log, new GitRunner(), _ => Fake, lfsThresholdBytes, releaseSplitThresholdBytes, releaseSplitVolumeSize);
         }
 
         public Task<TaskSnapshot> RunToEnd(TaskRequest request, TaskRunOptions? options = null)
@@ -342,6 +348,312 @@ internal static class IntegrationTests
         Check.Equal(5, env.Fake.Assets[777].Count, "旧附件全部保留（1 个原有 + 两次各 2 个新附件）");
     }
 
+    private static async Task ReleaseNonMergedIntegration()
+    {
+        using var env = new Env("release-non-merged");
+        env.Fake.SeedRepo("tester", "demo-repo");
+        var release = new GitHubRelease { Id = 778, TagName = "v0.2.0", Name = "v0.2.0", HtmlUrl = "https://github.com/tester/demo-repo/releases/tag/v0.2.0" };
+        env.Fake.Releases.Add(release);
+        env.Fake.Assets[778] = new List<GitHubAsset> { new() { Id = 11, Name = "发布资料__说明.txt", Size = 3 } };
+
+        var folder = Path.Combine(env.Root, "发布资料");
+        Program.WriteUtf8(Path.Combine(folder, "说明.txt"), "新说明：中文");
+        var data = Enumerable.Range(0, 5000).Select(i => (byte)(i % 251)).ToArray();
+        Directory.CreateDirectory(Path.Combine(folder, "子目录", "更深"));
+        await File.WriteAllBytesAsync(Path.Combine(folder, "子目录", "更深", "数据.bin"), data);
+        Program.WriteUtf8(Path.Combine(folder, "bin", "debug.pdb"), "ignored");
+        var exe = Path.Combine(env.Root, "安装包.exe");
+        Program.WriteUtf8(exe, "exe-bytes");
+        Directory.CreateDirectory(Path.Combine(folder, "空目录"));
+
+        var req = new TaskRequest
+        {
+            Mode = UploadMode.Release,
+            Paths = new List<string> { folder, exe },
+            Owner = "tester",
+            Repo = "demo-repo",
+            Tag = "v0.2.0",
+            MergeReleaseFolders = false,
+            AssetConflict = AssetConflictPolicy.Rename,
+        };
+        var result = await env.RunToEnd(req);
+        Check.Equal(TaskStatus.Succeeded, result.Status, "非合并发布应成功：" + result.Error?.Message);
+        Check.Equal("release", result.Result!.Mode, "模式为 release");
+        Check.Equal(3, result.Result.Assets.Count, "文件夹内 2 个未忽略文件各自成为附件 + 1 个散文件：" + string.Join("、", result.Result.Assets));
+        Check.True(result.Result.Assets.Contains("发布资料__说明-2.txt"), "与已有独立附件同名时自动改名，不覆盖旧附件");
+        Check.True(result.Result.Assets.Contains("发布资料__子目录__更深__数据.bin"), "嵌套目录用 __ 表示并作为独立附件上传");
+        Check.True(result.Result.Assets.Contains("安装包.exe"), "散文件保持原名");
+        Check.True(!env.Fake.UploadedNames.Any(n => n.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)), "非合并传输没有生成或上传任何 zip");
+        Check.Equal("新说明：中文", Encoding.UTF8.GetString(env.Fake.UploadedBytes["发布资料__说明-2.txt"]), "改名后的文本附件内容一致");
+        Check.True(env.Fake.UploadedBytes["发布资料__子目录__更深__数据.bin"].SequenceEqual(data), "嵌套二进制附件逐字节一致");
+        Check.Equal("exe-bytes", Encoding.UTF8.GetString(env.Fake.UploadedBytes["安装包.exe"]), "散文件附件内容一致");
+        Check.True(env.Fake.Assets[778].Any(a => a.Id == 11 && a.Name == "发布资料__说明.txt"), "原有附件未被覆盖或删除");
+        Check.Equal(4, env.Fake.Assets[778].Count, "原有 1 个附件 + 本次 3 个独立附件");
+        Check.True(!env.Fake.UploadedNames.Any(n => n.Contains("debug.pdb") || n.Contains("空目录")), "忽略文件与空目录不产生附件");
+        Check.Equal(3, result.Result.UploadedPaths, "上传路径数为 3");
+        Check.Equal(env.Fake.UploadedBytes.Values.Sum(b => (long)b.Length), result.Result.TotalBytes, "合计字节与实际上传一致");
+        Check.True(!Directory.Exists(Path.Combine(env.DataDir, "work", "release-" + result.Id)), "临时目录清理");
+        var logText = string.Join("\n", env.Tasks.GetLogTail(result.Id, 300));
+        Check.True(!logText.Contains(env.Token) && !logText.Contains("ghp_"), "日志不含令牌");
+    }
+
+    private static async Task ReleaseAutoSplitIntegration()
+    {
+        const long threshold = 150 * 1024;
+        const long volumeBytes = 100 * 1024;
+        using var env = new Env("release-auto-split", releaseSplitThresholdBytes: threshold, releaseSplitVolumeSize: "100k");
+        env.Fake.SeedRepo("tester", "demo-repo");
+        var release = new GitHubRelease { Id = 999, TagName = "v0.3.0", Name = "v0.3.0", HtmlUrl = "https://github.com/tester/demo-repo/releases/tag/v0.3.0" };
+        env.Fake.Releases.Add(release);
+        env.Fake.Assets[999] = new List<GitHubAsset>();
+
+        var bigBytes = new byte[400_000 + 77];
+        new Random(5).NextBytes(bigBytes);
+        var big = Path.Combine(env.Root, "数据.bin");
+        await File.WriteAllBytesAsync(big, bigBytes);
+        var folder = Path.Combine(env.Root, "发布包");
+        var exeBytes = new byte[300_000 + 13];
+        new Random(9).NextBytes(exeBytes);
+        Directory.CreateDirectory(Path.Combine(folder, "文档"));
+        await File.WriteAllBytesAsync(Path.Combine(folder, "主程序.exe"), exeBytes);
+        Program.WriteUtf8(Path.Combine(folder, "文档", "readme.txt"), "说明");
+        var small = Path.Combine(env.Root, "说明.txt");
+        Program.WriteUtf8(small, "普通附件");
+        var req = new TaskRequest
+        {
+            Mode = UploadMode.Release,
+            Paths = new List<string> { big, folder, small },
+            Owner = "tester",
+            Repo = "demo-repo",
+            Tag = "v0.3.0",
+            AssetConflict = AssetConflictPolicy.Rename,
+        };
+
+        async Task ExtractAllAsync(IEnumerable<string> volumeNames, string expectedInner, string extractDir)
+        {
+            var names = volumeNames.OrderBy(n => n, StringComparer.Ordinal).ToList();
+            var box = Path.Combine(env.Root, "extract", extractDir, Guid.NewGuid().ToString("N")[..6]);
+            var outDir = Path.Combine(box, "out");
+            Directory.CreateDirectory(outDir);
+            foreach (var name in names)
+            {
+                await File.WriteAllBytesAsync(Path.Combine(box, name), env.Fake.UploadedBytes[name]);
+            }
+
+            var unpack = await Program.RunSevenZipAsync(box, "x", "-y", "-bso0", "-bsp0", "-o" + outDir, Path.Combine(box, names[0]));
+            Check.Equal(0, unpack.ExitCode, "7z 解压分卷失败：" + unpack.StdErr);
+            Check.True(File.Exists(Path.Combine(outDir, expectedInner)), "解压得到原始附件：" + expectedInner);
+        }
+
+        var result = await env.RunToEnd(req);
+        Check.Equal(TaskStatus.Succeeded, result.Status, "超大附件发布应成功：" + result.Error?.Message + "\n" + string.Join("\n", env.Tasks.GetLogTail(result.Id, 40)));
+        var assets1 = result.Result!.Assets.ToList();
+        var bigVolumes1 = assets1.Where(n => n.StartsWith("数据.bin.7z.", StringComparison.Ordinal)).OrderBy(n => n, StringComparer.Ordinal).ToList();
+        var folderVolumes1 = assets1.Where(n => n.StartsWith("发布包.zip.7z.", StringComparison.Ordinal)).OrderBy(n => n, StringComparer.Ordinal).ToList();
+        var expectedBigVolumes = (int)Math.Ceiling(bigBytes.Length / (double)volumeBytes);
+        Check.Equal(expectedBigVolumes, bigVolumes1.Count, "400KB 大文件按每卷 100KiB 分成 5 卷：" + string.Join(",", assets1));
+        Check.True(bigVolumes1.SequenceEqual(Enumerable.Range(1, expectedBigVolumes).Select(i => $"数据.bin.7z.{i:D3}")), "分卷按 .7z.001 起连续命名");
+        Check.True(folderVolumes1.Count >= 3 && folderVolumes1[0] == "发布包.zip.7z.001", "超过阈值的文件夹 zip 也被自动分卷：" + string.Join(",", folderVolumes1));
+        Check.Equal(folderVolumes1.Count, Enumerable.Range(1, folderVolumes1.Count).Count(i => folderVolumes1.Contains($"发布包.zip.7z.{i:D3}")), "文件夹分卷序号连续");
+        Check.True(assets1.Contains("说明.txt") && assets1.Count == expectedBigVolumes + folderVolumes1.Count + 1, "未超阈值的普通附件保持原样通过");
+        Check.True(!env.Fake.UploadedNames.Contains("数据.bin") && !env.Fake.UploadedNames.Contains("发布包.zip"), "没有直接上传超过阈值的原始附件");
+        Check.True(assets1.Concat(folderVolumes1).All(n => env.Fake.UploadedBytes[n].LongLength <= volumeBytes), "每个实际上传的分卷都不超过 100KiB 上限");
+        Check.Equal(env.Fake.UploadedBytes.Values.Sum(b => (long)b.Length), result.Result.TotalBytes, "合计字节为实际上传的分卷与普通附件之和");
+        Check.Contains("仅存储 7z 分卷", result.Result.Message, "结果说明自动转为仅存储 7z 分卷");
+        Check.Contains("2 个超过", result.Result.Message, "说明有两个附件被分卷");
+        Check.Equal(assets1.Count, result.Result.UploadedPaths, "上传路径数为附件（含分卷）数量");
+        var log1 = string.Join("\n", env.Tasks.GetLogTail(result.Id, 300));
+        Check.Contains("仅存储（-mx=0）7z 分卷", log1, "日志写明仅存储（-mx=0）分卷");
+        Check.True(!log1.Contains(env.Token) && !log1.Contains("ghp_"), "分卷任务日志不含令牌");
+        Check.True(!Directory.Exists(Path.Combine(env.DataDir, "work", "release-" + result.Id)), "分卷临时目录已清理");
+        await ExtractAllAsync(bigVolumes1, "数据.bin", "first-big");
+        var restoredBig = Path.Combine(env.Root, "extract", "first-big");
+        var extractedBig = Directory.GetFiles(restoredBig, "数据.bin", SearchOption.AllDirectories).Single();
+        Check.True((await File.ReadAllBytesAsync(extractedBig)).SequenceEqual(bigBytes), "大文件的所有分卷可解压还原为逐字节一致的原始文件");
+        await ExtractAllAsync(folderVolumes1, "发布包.zip", "first-folder");
+        var extractedZipPath = Directory.GetFiles(Path.Combine(env.Root, "extract", "first-folder"), "发布包.zip", SearchOption.AllDirectories).Single();
+        using (var zip = new ZipArchive(new MemoryStream(await File.ReadAllBytesAsync(extractedZipPath)), ZipArchiveMode.Read))
+        {
+            var names = zip.Entries.Select(e => e.FullName.Replace('\\', '/')).ToList();
+            Check.True(names.Contains("发布包/主程序.exe") && names.Contains("发布包/文档/readme.txt"), "解压分卷得到的 zip 保留文件夹结构：" + string.Join(",", names));
+            using var es = zip.Entries.Single(e => e.FullName.Replace('\\', '/') == "发布包/主程序.exe").Open();
+            using var ms = new MemoryStream();
+            await es.CopyToAsync(ms);
+            Check.True(ms.ToArray().SequenceEqual(exeBytes), "解压分卷得到的文件夹 zip 内容与源文件一致");
+        }
+
+        // 再次发布（自动改名）：整组分卷一起改名，不覆盖旧分卷，仍可解压。
+        var second = await env.RunToEnd(req);
+        Check.Equal(TaskStatus.Succeeded, second.Status, "第二次发布应成功：" + second.Error?.Message);
+        var assets2 = second.Result!.Assets.ToList();
+        var renamedBig = assets2.Where(n => n.StartsWith("数据.bin-2.7z.", StringComparison.Ordinal)).OrderBy(n => n, StringComparer.Ordinal).ToList();
+        var renamedFolder = assets2.Where(n => n.StartsWith("发布包.zip-2.7z.", StringComparison.Ordinal)).OrderBy(n => n, StringComparer.Ordinal).ToList();
+        Check.Equal(expectedBigVolumes, renamedBig.Count, "整组改名后分卷数量不变");
+        Check.True(renamedBig.SequenceEqual(Enumerable.Range(1, expectedBigVolumes).Select(i => $"数据.bin-2.7z.{i:D3}")), "整组分卷改名为 数据.bin-2.7z.001…（保持 .7z.001 连续命名）");
+        Check.True(renamedFolder.Count == folderVolumes1.Count && renamedFolder[0] == "发布包.zip-2.7z.001", "文件夹分卷整组改名为 发布包.zip-2.7z.001…");
+        Check.True(assets2.Contains("说明-2.txt"), "普通附件仍按原规则改名为 说明-2.txt");
+        Check.True(env.Fake.Assets[999].Any(a => a.Name == "数据.bin.7z.001") && env.Fake.Assets[999].Any(a => a.Name == "发布包.zip.7z.001"), "旧分卷附件没有被覆盖或删除");
+        Check.Equal(assets1.Count + assets2.Count, env.Fake.Assets[999].Count, "两次发布后全部附件都在");
+        await ExtractAllAsync(renamedBig, "数据.bin", "second-big");
+        var extractedRenamed = Directory.GetFiles(Path.Combine(env.Root, "extract", "second-big"), "数据.bin", SearchOption.AllDirectories).Single();
+        Check.True((await File.ReadAllBytesAsync(extractedRenamed)).SequenceEqual(bigBytes), "整组改名后的分卷仍可正常解压");
+
+        // 第三次选择覆盖：删除旧的原名分卷并上传新的一组；改过名的另一组不受影响。
+        req.AssetConflict = AssetConflictPolicy.Overwrite;
+        var third = await env.RunToEnd(req);
+        Check.Equal(TaskStatus.Succeeded, third.Status, "覆盖发布应成功：" + third.Error?.Message);
+        Check.True(third.Result!.Assets.Contains("数据.bin.7z.001") && third.Result.Assets.Contains("发布包.zip.7z.001"), "覆盖时使用原名分卷");
+        Check.Equal(assets1.Count + assets2.Count, env.Fake.Assets[999].Count, "覆盖原名分卷后附件总数保持不变（旧组已清理）");
+        Check.Equal(env.Fake.Assets[999].Count, env.Fake.Assets[999].Select(a => a.Name).Distinct(StringComparer.OrdinalIgnoreCase).Count(), "Release 中没有重名附件");
+        Check.True(env.Fake.Assets[999].Any(a => a.Name == "数据.bin-2.7z.001") && env.Fake.Assets[999].Any(a => a.Name == "说明-2.txt"), "覆盖原名附件不影响改名后的另一组附件");
+        Check.True(!env.Fake.Assets[999].Any(a => a.Name == "数据.bin.7z.005" && expectedBigVolumes < 5), "没有残留多余分卷");
+    }
+
+    private static async Task SyncLfsIntegration()
+    {
+        using var env = new Env("sync-lfs", s => s.UseLfsForLargeFiles = true, lfsThresholdBytes: 64);
+        var (local, bare) = await MakeSyncedRepo(env, "我的LFS项目");
+        var big = Enumerable.Range(0, 4096).Select(i => (byte)(i * 7 % 251)).ToArray();
+        await File.WriteAllBytesAsync(Path.Combine(local, "大文件.bin"), big);
+        Program.WriteUtf8(Path.Combine(local, "普通改动.txt"), "普通中文改动");
+
+        var result = await env.RunToEnd(new TaskRequest { Mode = UploadMode.Sync, Paths = new List<string> { local }, Owner = "tester", Repo = "demo-repo", Branch = "", Message = "LFS 同步测试" });
+        Check.Equal(TaskStatus.Succeeded, result.Status, "同步 LFS 应成功：" + result.Error?.Message + "\n" + string.Join("\n", env.Tasks.GetLogTail(result.Id, 40)));
+        var oid = Convert.ToHexString(SHA256.HashData(big)).ToLowerInvariant();
+
+        var attrs = await Program.RunGitAsync(local, "show", "HEAD:.gitattributes");
+        Check.Contains("大文件.bin filter=lfs diff=lfs merge=lfs -text", attrs.StdOut, "本地提交包含 .gitattributes 的 LFS 规则");
+        var pointer = await Program.RunGitAsync(local, "show", "HEAD:大文件.bin");
+        Check.Contains("version https://git-lfs.github.com/spec/v1", pointer.StdOut, "本地提交中的大文件是 LFS 指针");
+        Check.Contains("oid sha256:" + oid, pointer.StdOut, "指针中的 oid 等于文件 SHA-256");
+        Check.Contains("size " + big.Length, pointer.StdOut, "指针记录原始文件大小");
+        var plain = await Program.RunGitAsync(local, "show", "HEAD:普通改动.txt");
+        Check.True(plain.StdOut.Contains("普通中文改动"), $"同一提交中的普通文件正常提交 exit={plain.ExitCode} out=[{plain.StdOut}] err=[{plain.StdErr}]");
+
+        var barePointer = await Program.RunGitAsync(bare, "show", "main:大文件.bin");
+        Check.Contains("oid sha256:" + oid, barePointer.StdOut, "远程分支保存的是指针而非原始大文件");
+        var bareAttrs = await Program.RunGitAsync(bare, "show", "main:.gitattributes");
+        Check.Contains("大文件.bin filter=lfs diff=lfs merge=lfs -text", bareAttrs.StdOut, "远程提交包含 LFS 规则");
+        var objectPath = Path.Combine(bare, "lfs", "objects", oid[..2], oid[2..4], oid);
+        Check.True(File.Exists(objectPath), "远程 LFS 对象库中存在该对象：" + objectPath);
+        Check.True((await File.ReadAllBytesAsync(objectPath)).SequenceEqual(big), "远程 LFS 对象内容逐字节一致");
+        var clean = await Program.RunGitAsync(local, "config", "--local", "--get", "filter.lfs.clean");
+        Check.Contains("git-lfs clean", clean.StdOut, "仅在当前仓库配置 filter.lfs.clean");
+        var head = (await Program.RunGitAsync(bare, "rev-parse", "HEAD")).StdOut.Trim();
+        Check.Equal(head, result.Result!.CommitSha, "结果提交号与远程 HEAD 一致");
+        var logText = string.Join("\n", env.Tasks.GetLogTail(result.Id, 300));
+        Check.True(!logText.Contains(env.Token) && !logText.Contains("ghp_"), "LFS 任务日志不含令牌");
+
+        // 关闭 LFS 后同一个大文件必须被拒绝，不能悄悄提交或推送。
+        using var envOff = new Env("sync-lfs-disabled", s => s.UseLfsForLargeFiles = false, lfsThresholdBytes: 64);
+        var (localOff, bareOff) = await MakeSyncedRepo(envOff, "禁用LFS项目");
+        await File.WriteAllBytesAsync(Path.Combine(localOff, "大文件.bin"), big);
+        var headBefore = (await Program.RunGitAsync(bareOff, "rev-parse", "HEAD")).StdOut.Trim();
+        var failed = await envOff.RunToEnd(new TaskRequest { Mode = UploadMode.Sync, Paths = new List<string> { localOff }, Owner = "tester", Repo = "demo-repo", Branch = "", Message = "不应提交" });
+        Check.Equal(TaskStatus.Failed, failed.Status, "关闭 LFS 时超过阈值应失败");
+        Check.Equal("too_large", failed.Error?.Code, "错误码 too_large");
+        Check.Contains("Git LFS", failed.Error?.Message ?? string.Empty, "错误提示可在设置开启 Git LFS 或改用 Release");
+        var headAfter = (await Program.RunGitAsync(bareOff, "rev-parse", "HEAD")).StdOut.Trim();
+        Check.Equal(headBefore, headAfter, "拒绝后远程分支不变");
+        Check.True(!File.Exists(Path.Combine(localOff, ".gitattributes")), "拒绝后没有写入 .gitattributes");
+    }
+
+    private static async Task QuickLfsIntegration()
+    {
+        using var env = new Env("quick-lfs", s => s.UseLfsForLargeFiles = true, lfsThresholdBytes: 16);
+        var sel = Path.Combine(env.Root, "sources", "LFS资料");
+        var big = Enumerable.Range(0, 8192).Select(i => (byte)(i * 13 % 256)).ToArray();
+        Directory.CreateDirectory(Path.Combine(sel, "子目录"));
+        await File.WriteAllBytesAsync(Path.Combine(sel, "子目录", "二进制大文件.dat"), big);
+        Program.WriteUtf8(Path.Combine(sel, "说明.txt"), "hello lfs");
+        var remotes = Path.Combine(env.Root, "remotes");
+        var bare = Path.Combine(remotes, "tester", "demo-repo.git");
+        Directory.CreateDirectory(Path.GetDirectoryName(bare)!);
+        var init = await Program.RunGitAsync(env.Root, "init", "--bare", "-b", "main", bare);
+        Check.Equal(0, init.ExitCode, "创建裸仓库失败：" + init.StdErr);
+
+        var result = await env.RunToEnd(QuickRequest(sel), new TaskRunOptions { RemoteBaseUrl = remotes });
+        Check.Equal(TaskStatus.Succeeded, result.Status, "快速上传 LFS 应成功：" + result.Error?.Message + "\n" + string.Join("\n", env.Tasks.GetLogTail(result.Id, 40)));
+        var oid = Convert.ToHexString(SHA256.HashData(big)).ToLowerInvariant();
+        var attrs = await Program.RunGitAsync(bare, "show", "main:.gitattributes");
+        Check.Equal("LFS资料/子目录/二进制大文件.dat filter=lfs diff=lfs merge=lfs -text", attrs.StdOut.Replace("\r\n", "\n").Trim(), "快速上传在仓库根生成 .gitattributes 并匹配相对路径");
+        var pointer = await Program.RunGitAsync(bare, "show", "main:LFS资料/子目录/二进制大文件.dat");
+        Check.Contains("oid sha256:" + oid, pointer.StdOut, "快速上传远程保存 LFS 指针");
+        var objectPath = Path.Combine(bare, "lfs", "objects", oid[..2], oid[2..4], oid);
+        Check.True(File.Exists(objectPath), "快速上传把 LFS 对象推入远程对象库");
+        Check.True((await File.ReadAllBytesAsync(objectPath)).SequenceEqual(big), "快速上传远程 LFS 对象内容一致");
+        var plain = await Program.RunGitAsync(bare, "show", "main:LFS资料/说明.txt");
+        Check.Contains("hello lfs", plain.StdOut, "普通文件内容不变");
+        var head = (await Program.RunGitAsync(bare, "rev-parse", "HEAD")).StdOut.Trim();
+        Check.Equal(head, result.Result!.CommitSha, "结果提交号与远程 HEAD 一致");
+        var logText = string.Join("\n", env.Tasks.GetLogTail(result.Id, 300));
+        Check.True(!logText.Contains(env.Token) && !logText.Contains("ghp_"), "快速上传 LFS 日志不含令牌");
+    }
+
+    private static async Task LoopbackReleaseMergeOption()
+    {
+        using var env = new Env("loopback-release-merge");
+        env.Fake.SeedRepo("tester", "demo-repo");
+        var release = new GitHubRelease { Id = 888, TagName = "v0.4.0-rc1", Name = "v0.4.0-rc1", HtmlUrl = "https://github.com/tester/demo-repo/releases/tag/v0.4.0-rc1" };
+        env.Fake.Releases.Add(release);
+        env.Fake.Assets[888] = new List<GitHubAsset>();
+        var folder = Path.Combine(env.Root, "发布包");
+        Program.WriteUtf8(Path.Combine(folder, "主程序.exe"), "MZ");
+        Program.WriteUtf8(Path.Combine(folder, "文档", "readme.txt"), "hi");
+
+        var secret = "loopback-merge-secret-0123456789abcdef";
+        await using var server = new LoopbackServer(env.Tasks, env.Accounts, env.Log, env.Settings, secret);
+        var port = await server.StartAsync(48700 + Random.Shared.Next(0, 200));
+        using var http = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{port}") };
+        http.DefaultRequestHeaders.Add("X-GithubUP-Secret", secret);
+
+        async Task<JsonDocument> RunBody(object body)
+        {
+            var res = await http.PostAsync("/v1/tasks", new StringContent(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json"));
+            var text = await res.Content.ReadAsStringAsync();
+            Check.Equal(202, (int)res.StatusCode, "回环创建任务应返回 202：" + text);
+            string id;
+            using (var created = JsonDocument.Parse(text))
+            {
+                id = created.RootElement.GetProperty("taskId").GetString() ?? string.Empty;
+            }
+
+            var deadline = DateTime.UtcNow.AddSeconds(30);
+            while (DateTime.UtcNow < deadline)
+            {
+                var finalText = await http.GetStringAsync($"/v1/tasks/{id}");
+                var doc = JsonDocument.Parse(finalText);
+                var status = doc.RootElement.GetProperty("status").GetString();
+                if (status != "running")
+                {
+                    return doc;
+                }
+
+                doc.Dispose();
+                await Task.Delay(80);
+            }
+
+            throw new Exception("回环任务超时未结束");
+        }
+
+        using (var doc = await RunBody(new { mode = "release", paths = new[] { folder }, owner = "tester", repo = "demo-repo", tag = "v0.4.0-rc1", mergeFolders = false }))
+        {
+            Check.Equal("succeeded", doc.RootElement.GetProperty("status").GetString(), "非合并回环任务成功：" + doc.RootElement.ToString());
+            var assets = doc.RootElement.GetProperty("result").GetProperty("assets").EnumerateArray().Select(a => a.GetString()).ToList();
+            Check.True(assets.Count == 2 && assets.Contains("发布包__主程序.exe") && assets.Contains("发布包__文档__readme.txt"), "mergeFolders=false 逐个文件作为附件：" + string.Join(",", assets));
+            Check.True(!env.Fake.UploadedNames.Any(n => n.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)), "没有生成 zip");
+        }
+
+        using (var doc = await RunBody(new { mode = "release", paths = new[] { folder }, owner = "tester", repo = "demo-repo", tag = "v0.4.0-rc1" }))
+        {
+            Check.Equal("succeeded", doc.RootElement.GetProperty("status").GetString(), "省略 mergeFolders 的回环任务成功");
+            var assets = doc.RootElement.GetProperty("result").GetProperty("assets").EnumerateArray().Select(a => a.GetString()).ToList();
+            Check.True(assets.Count == 1 && assets[0] == "发布包.zip", "省略 mergeFolders 时仍合并为单个 zip：" + string.Join(",", assets));
+        }
+
+        Check.Equal(3, env.Fake.Assets[888].Count, "两次发布共新增 2 个独立附件 + 1 个 zip 附件");
+    }
+
     private static async Task LoopbackTaskEndToEnd()
     {
         using var env = new Env("loopback-e2e");
@@ -444,7 +756,7 @@ internal static class IntegrationTests
           "dsh": { "profile": { "bundles": ["@deepseek-ai/dsh-base", "@local/dsh-github-up"] } }
         }
         """);
-        Program.WriteUtf8(Path.Combine(profileDir, "node_modules", "@local", "dsh-github-up", "package.json"), "{\"name\":\"@local/dsh-github-up\",\"version\":\"0.3.0\"}");
+        Program.WriteUtf8(Path.Combine(profileDir, "node_modules", "@local", "dsh-github-up", "package.json"), "{\"name\":\"@local/dsh-github-up\",\"version\":\"0.4.0\"}");
         var fakeExeDir = Path.Combine(root, "DeepSeek");
         Directory.CreateDirectory(Path.Combine(fakeExeDir, "resources"));
         var fakeExe = Path.Combine(fakeExeDir, "DeepSeek Harness.exe");
@@ -470,7 +782,7 @@ internal static class IntegrationTests
                 ExePath = Path.Combine(root, "GithubUP.exe"),
                 Port = 47999,
                 Secret = secret,
-                ExtensionVersion = "0.3.0",
+                ExtensionVersion = "0.4.0",
             });
             var status = mgr.GetStatus();
             Check.True(status.DshFound, "找到模拟的 DSH");

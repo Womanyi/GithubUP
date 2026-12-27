@@ -2,7 +2,7 @@
 <#
   GithubUP · 构建、测试与发布（框架依赖版：不含自包含 .NET 运行时）
   作者：ManYi（LuLu）　womanyi2023@outlook.com　许可证：GPL-3.0-or-later
-  产出：pack\publish-fdd\（程序、docs、扩展文件夹、完整 PortableGit；不含 .NET 运行时）
+  产出：pack\publish-fdd\（程序、docs、扩展文件夹、完整 PortableGit、7-Zip 命令行；不含 .NET 运行时）
   目标电脑需要预先安装 .NET 8 Desktop Runtime（x64）。
 #>
 param([switch]$SkipTests)
@@ -15,9 +15,11 @@ Set-Location $repo
 $sdkRoot = 'D:\我的资料\deepseekWork\运行库和sdk'
 if ($env:DOTNET_SDK_DIR) { $sdk = $env:DOTNET_SDK_DIR } else { $sdk = Join-Path $sdkRoot 'dotnet-sdk' }
 if ($env:GITHUBUP_GIT_SRC) { $gitSrc = $env:GITHUBUP_GIT_SRC } else { $gitSrc = Join-Path $sdkRoot 'Git' }
+$sevenZipSrc = Join-Path $sdkRoot '7zip-full'
 $dotnet = Join-Path $sdk 'dotnet.exe'
 if (-not (Test-Path $dotnet)) { throw "找不到 .NET SDK：$dotnet。可用 DOTNET_SDK_DIR 指定。" }
 if (-not (Test-Path (Join-Path $gitSrc 'cmd\git.exe'))) { throw "找不到 PortableGit：$gitSrc\cmd\git.exe。可用 GITHUBUP_GIT_SRC 指定。" }
+if (-not (Test-Path (Join-Path $sevenZipSrc '7z.exe')) -or -not (Test-Path (Join-Path $sevenZipSrc '7z.dll'))) { throw "找不到 7-Zip：$sevenZipSrc\7z.exe 或 7z.dll。" }
 
 $env:DOTNET_ROOT = $sdk
 $env:PATH = "$sdk;$env:PATH"
@@ -51,7 +53,7 @@ if ($LASTEXITCODE -ne 0) { throw 'AskPass 发布失败。' }
 # 发布目录不需要调试符号，去掉以精简安装包。
 Get-ChildItem $publish -Filter '*.pdb' -File -ErrorAction SilentlyContinue | Remove-Item -Force
 
-Write-Host '== 4/5 放入文档、扩展文件夹与完整 PortableGit ==' -ForegroundColor Cyan
+Write-Host '== 4/5 放入文档、扩展文件夹、完整 PortableGit 与 7-Zip ==' -ForegroundColor Cyan
 $docsOut = Join-Path $publish 'docs'
 New-Item -ItemType Directory -Force -Path $docsOut | Out-Null
 foreach ($name in @('用户协议.txt', '免责声明.txt', '第三方声明.txt', 'LICENSE.txt', 'README.txt')) {
@@ -73,11 +75,18 @@ robocopy $gitSrc $gitOut /MIR /XD tmp /XF unins000.dat unins000.exe unins000.msg
 if ($LASTEXITCODE -ge 8) { throw '复制 PortableGit 失败（robocopy 退出码 ' + $LASTEXITCODE + '）。' }
 $global:LASTEXITCODE = 0
 
+$sevenZipOut = Join-Path $publish 'tools\7z'
+New-Item -ItemType Directory -Force -Path $sevenZipOut | Out-Null
+foreach ($name in @('7z.exe', '7z.dll', 'License.txt')) {
+    Copy-Item (Join-Path $sevenZipSrc $name) (Join-Path $sevenZipOut $name) -Force
+}
+
 Write-Host '== 5/5 校验发布目录（确认不含自包含运行时） ==' -ForegroundColor Cyan
 $required = @(
     'GithubUP.exe', 'GithubUP.dll', 'GithubUP.Core.dll', 'GithubUP.AskPass.exe',
     'GithubUP.runtimeconfig.json', 'GithubUP.AskPass.runtimeconfig.json',
     'git\cmd\git.exe', 'git\ucrt64\libexec\git-core\git.exe',
+    'tools\7z\7z.exe', 'tools\7z\7z.dll', 'tools\7z\License.txt',
     'extensions\Dsh-GitHub-UP\package.json', 'extensions\Dsh-GitHub-UP\index.js', 'extensions\Dsh-GitHub-UP\icon.svg',
     'docs\用户协议.txt', 'docs\免责声明.txt', 'docs\LICENSE.txt', 'docs\第三方声明.txt', 'docs\CHANGELOG.md', 'docs\README.txt', 'README.txt'
 )

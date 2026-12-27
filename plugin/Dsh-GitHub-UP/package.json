@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-github-up",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": true,
   "type": "module",
   "description": "Dsh-GitHub-UP：把文件、文件夹或二者的混合通过本机 GithubUP 直接上传到 GitHub，默认公开，不在插件里保存令牌。",

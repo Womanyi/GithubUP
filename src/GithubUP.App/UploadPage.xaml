@@ -139,6 +139,11 @@
                                        Text="新建仓库默认公开，任何人都能看到；私人仅自己和被邀请的人可见。"/>
                         </StackPanel>
                         <TextBlock x:Name="ExistingRepoNote" Style="{StaticResource Muted}" Margin="0,11,0,0" Visibility="Collapsed"/>
+                        <StackPanel x:Name="ReleaseModeOptions" Visibility="Collapsed" Margin="0,9,0,0">
+                            <CheckBox x:Name="ReleaseMergeCheck" Content="把文件夹合并为单个 .zip 后上传（取消勾选 = 非合并传输：文件夹内每个文件作为独立附件）"
+                                      Foreground="{StaticResource TextBrush}" FontSize="12.5" IsChecked="True"
+                                      Checked="ReleaseMergeCheck_Changed" Unchecked="ReleaseMergeCheck_Changed"/>
+                        </StackPanel>
                     </StackPanel>
                 </Border>
             </StackPanel>

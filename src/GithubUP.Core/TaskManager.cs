@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Text.RegularExpressions;
 
 namespace GithubUP.Core;
@@ -21,6 +22,9 @@ public sealed class TaskManager : IDisposable
     private readonly LogService _log;
     private readonly GitRunner _git;
     private readonly Func<AppSettings, IGitHubApi> _apiFactory;
+    private readonly long _lfsThresholdBytes;
+    private readonly long _releaseSplitThresholdBytes;
+    private readonly string _releaseSplitVolumeSize;
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly object _sync = new();
     private Run? _current;
@@ -30,8 +34,9 @@ public sealed class TaskManager : IDisposable
     private static readonly Regex WritingRegex = new(@"Writing objects:\s*(\d+)%\s*\((\d+)/(\d+)\),\s*([\d.]+)\s+([KMG]?i?B)", RegexOptions.Compiled);
     private static readonly Regex CompressingRegex = new(@"Compressing objects:\s*(\d+)%", RegexOptions.Compiled);
     private static readonly Regex CountingRegex = new(@"(?:remote:\s*)?(?:Enumerating|Counting|Compressing|Total \d+)", RegexOptions.Compiled);
+    private static readonly Regex LfsUploadRegex = new(@"Uploading LFS objects:\s*(\d+)%", RegexOptions.Compiled);
 
-    public TaskManager(AccountService accounts, SettingsService settings, HistoryService history, LogService log, GitRunner? git = null, Func<AppSettings, IGitHubApi>? apiFactory = null)
+    public TaskManager(AccountService accounts, SettingsService settings, HistoryService history, LogService log, GitRunner? git = null, Func<AppSettings, IGitHubApi>? apiFactory = null, long lfsThresholdBytes = UploadPlanner.DefaultMaxFileBytes, long releaseSplitThresholdBytes = UploadPlanner.DefaultMaxReleaseAssetBytes, string releaseSplitVolumeSize = SplitArchiveService.DefaultVolumeSize)
     {
         _accounts = accounts;
         _settings = settings;
@@ -39,6 +44,9 @@ public sealed class TaskManager : IDisposable
         _log = log;
         _git = git ?? new GitRunner();
         _apiFactory = apiFactory ?? (s => GitHubClient.Create(s));
+        _lfsThresholdBytes = lfsThresholdBytes;
+        _releaseSplitThresholdBytes = releaseSplitThresholdBytes > 0 ? releaseSplitThresholdBytes : UploadPlanner.DefaultMaxReleaseAssetBytes;
+        _releaseSplitVolumeSize = string.IsNullOrWhiteSpace(releaseSplitVolumeSize) ? SplitArchiveService.DefaultVolumeSize : releaseSplitVolumeSize.Trim();
         _log.LineWritten += OnLogLine;
     }
 
@@ -326,7 +334,7 @@ public sealed class TaskManager : IDisposable
 
         if (req.Mode != UploadMode.Sync)
         {
-            var planner = new UploadPlanner(new IgnoreMatcher(settings.ExtraIgnores));
+            var planner = new UploadPlanner(new IgnoreMatcher(settings.ExtraIgnores), maxFileBytes: _lfsThresholdBytes, maxLfsFileBytes: settings.UseLfsForLargeFiles ? UploadPlanner.DefaultMaxLfsFileBytes : 0);
             var plan = planner.Plan(req);
             run.Plan = plan;
             if (plan.Errors.Count > 0)
@@ -558,6 +566,12 @@ public sealed class TaskManager : IDisposable
 
         Report(run, "提交", 38, "git init", force: true);
         await GitCheckedAsync(run, loc, workDir, new[] { "init", "-b", req.Branch }, "初始化临时仓库", null, ct).ConfigureAwait(false);
+        if (plan.LargeFilesForLfs.Count > 0)
+        {
+            _log.Info($"检测到 {plan.LargeFilesForLfs.Count} 个超过 100 MiB 的文件，将使用 Git LFS 上传：{string.Join("、", plan.LargeFilesForLfs.Take(5))}");
+            Report(run, "配置 Git LFS", 39, "git lfs track …", force: true);
+            await GitLfsConfigurator.ConfigureAsync(_git, loc, workDir, plan.LargeFilesForLfs, _log, ct).ConfigureAwait(false);
+        }
 
         var identity = new[]
         {
@@ -751,6 +765,8 @@ public sealed class TaskManager : IDisposable
 
         var entries = ParsePorcelainZ(status.StdOut);
         var tooLarge = new List<string>();
+        var lfsOversize = new List<string>();
+        var largeForLfs = new List<string>();
         var sensitive = new List<string>();
         long changedBytes = 0;
         var existingChanged = 0;
@@ -770,9 +786,20 @@ public sealed class TaskManager : IDisposable
             var info = new FileInfo(full);
             changedBytes += info.Length;
             existingChanged++;
-            if (info.Length > UploadPlanner.DefaultMaxFileBytes)
+            if (info.Length > _lfsThresholdBytes)
             {
-                tooLarge.Add(path + "（" + FormatBytes(info.Length) + "）");
+                if (!settings.UseLfsForLargeFiles)
+                {
+                    tooLarge.Add(path + "（" + FormatBytes(info.Length) + "）");
+                }
+                else if (info.Length > UploadPlanner.DefaultMaxLfsFileBytes)
+                {
+                    lfsOversize.Add(path + "（" + FormatBytes(info.Length) + "）");
+                }
+                else
+                {
+                    largeForLfs.Add(path);
+                }
             }
 
             if (SensitiveFileDetector.Detect(path) is not null)
@@ -783,7 +810,12 @@ public sealed class TaskManager : IDisposable
 
         if (tooLarge.Count > 0)
         {
-            throw new UploadException("too_large", "超过 100MB 的改动不能放进普通 Git 提交：" + string.Join("、", tooLarge.Take(3)) + "。需要 Git LFS，或改为 Release 上传。");
+            throw new UploadException("too_large", "超过 100MB（100 MiB = 104,857,600 字节）的改动不能放进普通 Git 提交：" + string.Join("、", tooLarge.Take(3)) + "。可在「设置」中开启「超过 100 MiB 使用 Git LFS」后重试，或改为 Release 附件（单附件上限 2GB）。");
+        }
+
+        if (lfsOversize.Count > 0)
+        {
+            throw new UploadException("too_large", "超过 2GB 的文件无法通过 GitHub 普通 Git 或 Git LFS 提交：" + string.Join("、", lfsOversize.Take(3)) + "。GitHub Release 单附件上限同样为 2GB，请先拆分文件。");
         }
 
         if (sensitive.Count > 0 && !req.AllowSensitive)
@@ -798,6 +830,12 @@ public sealed class TaskManager : IDisposable
         }
 
         Report(run, "提交", 28, "git add -A", force: true);
+        if (largeForLfs.Count > 0)
+        {
+            _log.Info($"检测到 {largeForLfs.Count} 个超过 100 MiB 的改动，将使用 Git LFS 跟踪（会写入/更新 .gitattributes 并随本次一起提交）：{string.Join("、", largeForLfs.Take(5))}");
+            Report(run, "配置 Git LFS", 30, "git lfs track …", force: true);
+            await GitLfsConfigurator.ConfigureAsync(_git, loc, cwd, largeForLfs, _log, ct).ConfigureAwait(false);
+        }
         var identity = new[]
         {
             "-c", "user.name=" + settings.CommitAuthorName,
@@ -951,9 +989,8 @@ public sealed class TaskManager : IDisposable
             var existing = await api.ListReleaseAssetsAsync(token, req.Owner, req.Repo, release.Id, ct).ConfigureAwait(false);
             var taken = new HashSet<string>(existing.Select(a => a.Name), StringComparer.OrdinalIgnoreCase);
 
-            // 1. 文件夹打成 zip
+            // 1. 准备：文件夹打成 zip；散文件直接用源文件
             var prepared = new List<(PlanAsset Asset, string Path, long Size)>();
-            long totalBytes = 0;
             for (var i = 0; i < plan.Assets.Count; i++)
             {
                 ct.ThrowIfCancellationRequested();
@@ -962,7 +999,9 @@ public sealed class TaskManager : IDisposable
                 long size;
                 if (asset.IsFolder)
                 {
-                    path = Path.Combine(workDir, $"zip-{i}.zip");
+                    var zipDir = Path.Combine(workDir, "zip-src", i.ToString());
+                    Directory.CreateDirectory(zipDir);
+                    path = Path.Combine(zipDir, asset.AssetName);
                     var index = i;
                     size = await ZipAssetBuilder.BuildAsync(asset, path, async bytesRead =>
                     {
@@ -978,22 +1017,56 @@ public sealed class TaskManager : IDisposable
                     size = new FileInfo(path).Length;
                 }
 
-                if (size > UploadPlanner.DefaultMaxReleaseAssetBytes)
-                {
-                    throw new UploadException("too_large", $"附件 {asset.AssetName} 为 {FormatBytes(size)}，超过 GitHub Release 的 2GB 单附件上限。请拆分后再上传。");
-                }
-
                 prepared.Add((asset, path, size));
-                totalBytes += size;
             }
 
-            // 2. 解决同名附件（不悄悄覆盖）
-            var final = new List<(string Path, string Name, long Size, bool Renamed)>();
-            foreach (var item in prepared)
+            // 1.5 超过分卷阈值的附件（默认 2GB）：自动打成仅存储 7z 分卷（默认每卷 2000MB），不直接上传原始大文件。
+            var units = new List<ReleaseUnit>();
+            var splitSourceCount = 0;
+            var splitVolumeCount = 0;
+            for (var i = 0; i < prepared.Count; i++)
             {
                 ct.ThrowIfCancellationRequested();
-                var name = item.Asset.AssetName;
-                if (taken.Contains(name))
+                var item = prepared[i];
+                if (item.Size > _releaseSplitThresholdBytes)
+                {
+                    Report(run, "压缩分卷", 25, item.Asset.AssetName + " → 仅存储 7z 分卷", 0, item.Size, force: true);
+                    _log.Info($"附件 {item.Asset.AssetName} 为 {FormatBytes(item.Size)}，超过 {FormatBytes(_releaseSplitThresholdBytes)}，将自动转为仅存储（-mx=0）7z 分卷，每卷 {_releaseSplitVolumeSize}。");
+                    var outDir = Path.Combine(workDir, "split", i.ToString());
+                    var sourceSize = item.Size;
+                    var displayName = item.Asset.AssetName;
+                    var split = await SplitArchiveService.SplitAsync(item.Path, outDir, displayName, _releaseSplitVolumeSize, null, _log, bytes =>
+                    {
+                        Report(run, "压缩分卷", 25 + 5.0 * SafeRatio(bytes, Math.Max(1, sourceSize)), displayName, bytes, sourceSize);
+                    }, ct).ConfigureAwait(false);
+                    splitSourceCount++;
+                    splitVolumeCount += split.Volumes.Count;
+                    var unit = new ReleaseUnit { OriginName = displayName, IsSplit = true };
+                    foreach (var volume in split.Volumes)
+                    {
+                        unit.Items.Add((volume.FilePath, volume.AssetName, volume.Size));
+                    }
+
+                    units.Add(unit);
+                    Report(run, "压缩分卷", 30, $"{displayName} 已分成 {split.Volumes.Count} 卷", sourceSize, sourceSize, force: true);
+                }
+                else
+                {
+                    var unit = new ReleaseUnit { OriginName = item.Asset.AssetName, IsSplit = false };
+                    unit.Items.Add((item.Path, item.Asset.AssetName, item.Size));
+                    units.Add(unit);
+                }
+            }
+
+            // 2. 解决同名附件（不悄悄覆盖）：自动分卷的多个卷作为一组一起改名或覆盖，保持 .7z.001/.002 连续命名。
+            var final = new List<(string Path, string Name, long Size)>();
+            foreach (var unit in units)
+            {
+                ct.ThrowIfCancellationRequested();
+                var splitBase = unit.OriginName + ".7z.";
+                var hasConflict = unit.Items.Any(it => taken.Contains(it.Name)) ||
+                                  (unit.IsSplit && existing.Any(a => IsVolumeOfBase(a.Name, splitBase)));
+                if (hasConflict)
                 {
                     var policy = req.AssetConflict;
                     while (policy == AssetConflictPolicy.Ask)
@@ -1004,8 +1077,8 @@ public sealed class TaskManager : IDisposable
                             break;
                         }
 
-                        var existingAsset = existing.FirstOrDefault(a => string.Equals(a.Name, name, StringComparison.OrdinalIgnoreCase));
-                        policy = await run.Options.ConflictDecision(new AssetConflictRequest { AssetName = name, ExistingSize = existingAsset?.Size ?? 0 }).ConfigureAwait(false);
+                        var existingAsset = existing.FirstOrDefault(a => unit.IsSplit ? IsVolumeOfBase(a.Name, splitBase) : string.Equals(a.Name, unit.OriginName, StringComparison.OrdinalIgnoreCase));
+                        policy = await run.Options.ConflictDecision(new AssetConflictRequest { AssetName = unit.OriginName + (unit.IsSplit ? $"（分卷 {unit.Items.Count} 个）" : string.Empty), ExistingSize = existingAsset?.Size ?? 0 }).ConfigureAwait(false);
                         if (policy == AssetConflictPolicy.Ask)
                         {
                             throw new UploadException("cancelled_by_user", "已取消：同名附件未覆盖，也没有上传。");
@@ -1014,26 +1087,37 @@ public sealed class TaskManager : IDisposable
 
                     if (policy == AssetConflictPolicy.Overwrite)
                     {
-                        var old = existing.FirstOrDefault(a => string.Equals(a.Name, name, StringComparison.OrdinalIgnoreCase));
-                        if (old is not null)
+                        var oldOnes = existing.Where(a => unit.IsSplit ? IsVolumeOfBase(a.Name, splitBase) : unit.Items.Any(it => string.Equals(it.Name, a.Name, StringComparison.OrdinalIgnoreCase))).ToList();
+                        foreach (var old in oldOnes)
                         {
-                            _log.Info($"按你的选择覆盖同名附件：{name}（删除旧附件 id={old.Id}）");
+                            _log.Info($"按你的选择覆盖同名附件：{old.Name}（删除旧附件 id={old.Id}）");
                             await api.DeleteReleaseAssetAsync(token, req.Owner, req.Repo, old.Id, ct).ConfigureAwait(false);
                             existing.Remove(old);
-                            taken.Remove(name);
+                            taken.Remove(old.Name);
                         }
                     }
                     else
                     {
-                        var renamed = MakeUniqueName(name, taken);
-                        _log.Info($"同名附件 {name} 已存在，自动改名为 {renamed}（不覆盖旧附件）。");
-                        name = renamed;
+                        var renamed = RenameReleaseUnit(unit, taken, existing);
+                        _log.Info(unit.IsSplit
+                            ? $"同名附件与已有分卷冲突，整组自动改名为 {renamed[0]} 等 {renamed.Count} 卷（不覆盖旧附件）。"
+                            : $"同名附件 {unit.OriginName} 已存在，自动改名为 {renamed[0]}（不覆盖旧附件）。");
+                        for (var j = 0; j < unit.Items.Count; j++)
+                        {
+                            var old = unit.Items[j];
+                            unit.Items[j] = (old.Path, renamed[j], old.Size);
+                        }
                     }
                 }
 
-                taken.Add(name);
-                final.Add((item.Path, name, item.Size, !string.Equals(name, item.Asset.AssetName, StringComparison.Ordinal)));
+                foreach (var item in unit.Items)
+                {
+                    taken.Add(item.Name);
+                    final.Add(item);
+                }
             }
+
+            var totalBytes = final.Sum(f => f.Size);
 
             // 3. 逐个上传，带真实 Content-Length 与进度
             Report(run, "上传附件", 30, string.Empty, 0, totalBytes, force: true);
@@ -1058,6 +1142,7 @@ public sealed class TaskManager : IDisposable
                 _log.Info($"附件已上传：{name}（GitHub id={asset.Id}）");
             }
 
+            var splitNote = splitSourceCount > 0 ? $"（其中 {splitSourceCount} 个超过 {FormatBytes(_releaseSplitThresholdBytes)} 的附件已自动转为仅存储 7z 分卷，共 {splitVolumeCount} 卷，每卷上限 {_releaseSplitVolumeSize}）" : string.Empty;
             run.Snapshot.Result = new TaskResultInfo
             {
                 Mode = "release",
@@ -1069,7 +1154,7 @@ public sealed class TaskManager : IDisposable
                 IgnoredCount = plan.IgnoredCount,
                 TotalBytes = totalBytes,
                 Assets = finalNames,
-                Message = $"已发布 {finalNames.Count} 个附件到 {req.Owner}/{req.Repo} @ {req.Tag}",
+                Message = $"已发布 {finalNames.Count} 个附件到 {req.Owner}/{req.Repo} @ {req.Tag}{splitNote}",
             };
             _log.Info("Release 页面：" + release.HtmlUrl);
         }
@@ -1154,6 +1239,13 @@ public sealed class TaskManager : IDisposable
     {
         if (string.IsNullOrWhiteSpace(line))
         {
+            return;
+        }
+
+        var lfs = LfsUploadRegex.Match(line);
+        if (lfs.Success && int.TryParse(lfs.Groups[1].Value, out var lfsPercent))
+        {
+            Report(run, "上传 Git LFS 对象", basePercent + span * 0.85 * (lfsPercent / 100.0), "git-lfs", force: false);
             return;
         }
 
@@ -1249,6 +1341,61 @@ public sealed class TaskManager : IDisposable
         }
 
         return list;
+    }
+
+    private sealed class ReleaseUnit
+    {
+        public string OriginName { get; init; } = string.Empty;
+        public bool IsSplit { get; init; }
+        public List<(string Path, string Name, long Size)> Items { get; } = new();
+    }
+
+    private static bool IsVolumeOfBase(string name, string splitBase)
+    {
+        return name.Length > splitBase.Length &&
+               name.StartsWith(splitBase, StringComparison.OrdinalIgnoreCase) &&
+               SplitArchiveService.IsVolumeSuffix(name[splitBase.Length..]);
+    }
+
+    /// <summary>为整个 Release 附件（或整组分卷）生成不与现有附件及已占用名字冲突的新名字。</summary>
+    private static List<string> RenameReleaseUnit(ReleaseUnit unit, HashSet<string> taken, List<GitHubAsset> existing)
+    {
+        if (!unit.IsSplit)
+        {
+            return new List<string> { MakeUniqueName(unit.OriginName, taken) };
+        }
+
+        for (var n = 2; n < 100000; n++)
+        {
+            var candidateBase = $"{unit.OriginName}-{n}";
+            var prefix = candidateBase + ".7z.";
+            if (existing.Any(a => IsVolumeOfBase(a.Name, prefix)))
+            {
+                continue;
+            }
+
+            var names = new List<string>();
+            var free = true;
+            for (var j = 0; j < unit.Items.Count; j++)
+            {
+                var candidate = prefix + (j + 1).ToString("D3", CultureInfo.InvariantCulture);
+                if (taken.Contains(candidate))
+                {
+                    free = false;
+                    break;
+                }
+
+                names.Add(candidate);
+            }
+
+            if (free)
+            {
+                return names;
+            }
+        }
+
+        var fallbackBase = $"{unit.OriginName}-{Guid.NewGuid().ToString("N")[..6]}";
+        return unit.Items.Select((_, j) => fallbackBase + ".7z." + (j + 1).ToString("D3", CultureInfo.InvariantCulture)).ToList();
     }
 
     private static string MakeUniqueName(string name, HashSet<string> taken)
@@ -1349,6 +1496,7 @@ public sealed class TaskManager : IDisposable
         Tag = r.Tag,
         Message = r.Message,
         Visibility = r.Visibility,
+        MergeReleaseFolders = r.MergeReleaseFolders,
         AssetConflict = r.AssetConflict,
         AllowSensitive = r.AllowSensitive,
         AccountId = r.AccountId,

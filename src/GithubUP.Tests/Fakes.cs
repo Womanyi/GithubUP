@@ -250,6 +250,8 @@ internal sealed class FakeRepositoryApi : IGitHubAdminApi
     public List<string> Calls { get; } = new();
     public bool FailUpdateWithPermission { get; set; }
     public bool FailDeleteWithPermission { get; set; }
+    public Dictionary<string, byte[]> LfsObjects { get; } = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string> _lfsHrefToOid = new(StringComparer.Ordinal);
 
     private static string Key(string owner, string repo) => owner + "/" + repo;
     private static string Sha(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
@@ -464,6 +466,23 @@ internal sealed class FakeRepositoryApi : IGitHubAdminApi
         return Task.FromResult(sha);
     }
 
+    public async Task<string> CreateBlobFromFileAsync(string token, string owner, string repo, string filePath, Action<long>? onProgress, CancellationToken ct)
+    {
+        Calls.Add("CreateBlobFromFile");
+        var state = GetState(owner, repo);
+        var bytes = await File.ReadAllBytesAsync(filePath, ct).ConfigureAwait(false);
+        // 模拟流式进度：分块报告已读取原始字节数
+        for (long done = 0; done < bytes.LongLength; done += 8192)
+        {
+            onProgress?.Invoke(Math.Min(bytes.LongLength, done + 8192));
+        }
+
+        onProgress?.Invoke(bytes.LongLength);
+        var sha = Sha(bytes);
+        state.Blobs[sha] = bytes;
+        return sha;
+    }
+
     public Task<string> CreateTreeAsync(string token, string owner, string repo, string baseTreeSha, IReadOnlyList<GitTreeUploadEntry> entries, CancellationToken ct)
     {
         Calls.Add("CreateTree");
@@ -531,6 +550,136 @@ internal sealed class FakeRepositoryApi : IGitHubAdminApi
         Commits.Add(new CommitRecord { Owner = owner, Repo = repo, Branch = branch, Path = string.Empty, Action = "upload", Message = pending.Message, AuthorName = pending.AuthorName, AuthorEmail = pending.AuthorEmail, CommitSha = commitSha });
         _pendingCommits.Remove(commitSha);
         return Task.CompletedTask;
+    }
+
+    public Task<LfsBatchResponse> LfsBatchUploadAsync(string token, string owner, string repo, IReadOnlyList<LfsObjectSpec> objects, CancellationToken ct)
+    {
+        Calls.Add("LfsBatch");
+        GetState(owner, repo);
+        var response = new LfsBatchResponse { Transfer = "basic" };
+        foreach (var o in objects)
+        {
+            if (LfsObjects.ContainsKey(o.Oid))
+            {
+                // 已存在的对象无需重复上传，GitHub 会省略 actions。
+                response.Objects.Add(new LfsBatchResponseObject { Oid = o.Oid, Size = o.Size });
+                continue;
+            }
+
+            var href = "https://lfs.fake/upload/" + o.Oid;
+            _lfsHrefToOid[href] = o.Oid;
+            response.Objects.Add(new LfsBatchResponseObject
+            {
+                Oid = o.Oid,
+                Size = o.Size,
+                Actions = new LfsActions
+                {
+                    Upload = new LfsUploadAction
+                    {
+                        Href = href,
+                        Header = new Dictionary<string, string> { ["Authorization"] = "RemoteAuth mock", ["Content-Type"] = "application/octet-stream" },
+                    },
+                },
+            });
+        }
+
+        return Task.FromResult(response);
+    }
+
+    public async Task LfsUploadObjectAsync(LfsUploadAction action, string filePath, Action<long>? onProgress, CancellationToken ct)
+    {
+        Calls.Add("LfsUpload");
+        if (!_lfsHrefToOid.TryGetValue(action.Href, out var oid))
+        {
+            throw new UploadException("lfs_failed", "unknown LFS upload href");
+        }
+
+        var bytes = await File.ReadAllBytesAsync(filePath, ct).ConfigureAwait(false);
+        if (Sha(bytes) != oid)
+        {
+            throw new UploadException("lfs_failed", "LFS object sha mismatch");
+        }
+
+        for (long done = 0; done < bytes.LongLength; done += 8192)
+        {
+            onProgress?.Invoke(Math.Min(bytes.LongLength, done + 8192));
+        }
+
+        LfsObjects[oid] = bytes;
+    }
+
+    public async Task DownloadBlobToFileAsync(string token, string owner, string repo, string blobSha, Stream destination, Action<long>? onProgress, CancellationToken ct)
+    {
+        Calls.Add("DownloadBlob");
+        var state = GetState(owner, repo);
+        if (!state.Blobs.TryGetValue(blobSha, out var bytes))
+        {
+            throw new UploadException("not_found", "blob not found: " + blobSha);
+        }
+
+        const int chunk = 8192;
+        for (var offset = 0; offset < bytes.Length; offset += chunk)
+        {
+            ct.ThrowIfCancellationRequested();
+            var count = Math.Min(chunk, bytes.Length - offset);
+            await destination.WriteAsync(bytes.AsMemory(offset, count), ct).ConfigureAwait(false);
+            onProgress?.Invoke(offset + count);
+        }
+
+        await destination.FlushAsync(ct).ConfigureAwait(false);
+    }
+
+    public Task<LfsBatchResponse> LfsBatchDownloadAsync(string token, string owner, string repo, IReadOnlyList<LfsObjectSpec> objects, CancellationToken ct)
+    {
+        Calls.Add("LfsBatchDownload");
+        GetState(owner, repo);
+        var response = new LfsBatchResponse { Transfer = "basic" };
+        foreach (var o in objects)
+        {
+            if (LfsObjects.ContainsKey(o.Oid))
+            {
+                response.Objects.Add(new LfsBatchResponseObject
+                {
+                    Oid = o.Oid,
+                    Size = o.Size,
+                    Actions = new LfsActions
+                    {
+                        Download = new LfsUploadAction
+                        {
+                            Href = "https://lfs.fake/download/" + o.Oid,
+                            Header = new Dictionary<string, string> { ["Authorization"] = "RemoteAuth download-token" },
+                        },
+                    },
+                });
+            }
+            else
+            {
+                response.Objects.Add(new LfsBatchResponseObject { Oid = o.Oid, Size = o.Size, Error = new LfsError { Code = 404, Message = "object not found" } });
+            }
+        }
+
+        return Task.FromResult(response);
+    }
+
+    public async Task LfsDownloadObjectAsync(LfsUploadAction action, Stream destination, Action<long>? onProgress, CancellationToken ct)
+    {
+        Calls.Add("LfsDownload");
+        const string prefix = "https://lfs.fake/download/";
+        if (!action.Href.StartsWith(prefix, StringComparison.Ordinal) || !LfsObjects.TryGetValue(action.Href[prefix.Length..], out var bytes))
+        {
+            throw new UploadException("lfs_failed", "unknown LFS download href");
+        }
+
+        const int chunk = 8192;
+        for (var offset = 0; offset < bytes.Length; offset += chunk)
+        {
+            ct.ThrowIfCancellationRequested();
+            var count = Math.Min(chunk, bytes.Length - offset);
+            await destination.WriteAsync(bytes.AsMemory(offset, count), ct).ConfigureAwait(false);
+            onProgress?.Invoke(offset + count);
+        }
+
+        await destination.FlushAsync(ct).ConfigureAwait(false);
     }
 
     public Task<GitHubRepo> UpdateRepoAsync(string token, string owner, string repo, IDictionary<string, object?> fields, CancellationToken ct)

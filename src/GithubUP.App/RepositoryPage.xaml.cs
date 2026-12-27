@@ -118,6 +118,8 @@ public partial class RepositoryPage : UserControl, INavigable
         NewFileButton.IsEnabled = !_busy && _session is not null && !_session.IsEmpty;
         UploadFilesButton.IsEnabled = !_busy && _session is not null && !_session.IsEmpty;
         UploadFoldersButton.IsEnabled = !_busy && _session is not null && !_session.IsEmpty;
+        DownloadFolderButton.IsEnabled = !_busy && _session is not null && !_session.IsEmpty;
+        DownloadFileButton.IsEnabled = !_busy && _session is not null && !_session.IsEmpty && _file is not null && !_isNewFile;
         UpButton.IsEnabled = !_busy && _session is not null && _currentDir.Length > 0;
         RepoSettingsButton.IsEnabled = !_busy && _session is not null && hasAccount;
         SaveButton.IsEnabled = !_busy && ((_isNewFile && !string.IsNullOrWhiteSpace(FilePathBox.Text)) || (_file is not null && _file.Editable));
@@ -922,6 +924,135 @@ public partial class RepositoryPage : UserControl, INavigable
         }
     }
 
+    private async void DownloadFileButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_busy || _session is null || _isNewFile || _file is null) return;
+        var path = _file.Path;
+        var suggested = RepositoryService.SanitizeLocalName(path.Split('/').Last());
+        var dialog = new Microsoft.Win32.SaveFileDialog
+        {
+            Title = $"下载 {path} 到…",
+            FileName = suggested,
+            OverwritePrompt = true,
+            AddExtension = false,
+            Filter = "所有文件 (*.*)|*.*",
+        };
+        if (dialog.ShowDialog(Window.GetWindow(this)) != true) return;
+        var target = dialog.FileName;
+        SetBusy(true, $"正在下载 {path}…");
+        try
+        {
+            var last = -1L;
+            Action<long> onBytes = sent =>
+            {
+                if (sent - last < 512 * 1024 && sent > 0)
+                {
+                    return;
+                }
+
+                last = sent;
+                Dispatcher.BeginInvoke(() =>
+                {
+                    if (_busy)
+                    {
+                        SetStatus($"正在下载 {path}（{TaskManager.FormatBytes(sent)}）…", false);
+                    }
+                });
+            };
+            var outcome = await _service.DownloadFileAsync(_session, path, target, onBytes);
+            AppHost.Log.Info($"仓库页面下载文件 {path} 到 {target}（{outcome.Bytes} 字节）");
+            SetBusy(false);
+            var lfs = outcome.LfsFiles > 0 ? "（已从 Git LFS 还原原始对象）" : string.Empty;
+            SetStatus($"已下载 {path}（{TaskManager.FormatBytes(outcome.Bytes)}）{lfs} → {outcome.DestinationPath}", false, true);
+        }
+        catch (UploadException ex)
+        {
+            SetBusy(false);
+            SetStatus("下载失败：" + ex.Message, true);
+            ShowError("下载失败", ex);
+        }
+        catch (Exception ex)
+        {
+            SetBusy(false);
+            SetStatus("下载失败：" + ex.Message, true);
+        }
+    }
+
+    private async void DownloadFolderButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_busy || _session is null || _session.IsEmpty) return;
+        var session = _session;
+        var dir = _currentDir;
+        var dirLabel = dir.Length == 0 ? "仓库根目录 /" : "/" + dir;
+        if (session.Truncated)
+        {
+            MessageBox.Show(Window.GetWindow(this), "这个仓库的目录树太大，GitHub 只返回了部分内容，无法保证整文件夹下载完整。请进入更小的子文件夹再下载，或单独下载文件。", "无法整文件夹下载", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+
+        var folderName = dir.Length == 0
+            ? RepositoryService.SanitizeLocalName(session.Repo.Name)
+            : RepositoryService.SanitizeLocalName(dir.Split('/').Last());
+        var dialog = new Microsoft.Win32.OpenFolderDialog
+        {
+            Title = $"选择下载到的位置（将在其中创建文件夹「{folderName}」）",
+            Multiselect = false,
+        };
+        if (dialog.ShowDialog(Window.GetWindow(this)) != true) return;
+        var targetRoot = Path.Combine(dialog.FolderName, folderName);
+        if (Directory.Exists(targetRoot) && Directory.EnumerateFileSystemEntries(targetRoot).Any())
+        {
+            var confirm = MessageBox.Show(Window.GetWindow(this),
+                $"目标文件夹已存在且不为空：\n{targetRoot}\n\n同名文件会被覆盖，文件夹里的其他现有文件会保留。要继续下载吗？",
+                "文件夹已存在", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No);
+            if (confirm != MessageBoxResult.Yes) return;
+        }
+
+        SetBusy(true, $"正在下载 {dirLabel} 到 {targetRoot}…");
+        try
+        {
+            Action<RepoDownloadProgress> progress = p => Dispatcher.BeginInvoke(() =>
+            {
+                if (!_busy)
+                {
+                    return;
+                }
+
+                if (p.TotalFiles == 0)
+                {
+                    SetStatus($"正在下载 {dirLabel} …", false);
+                }
+                else
+                {
+                    SetStatus($"正在下载（{p.Percent:0}%）：{p.CurrentItem}（{p.CompletedFiles}/{p.TotalFiles}）", false);
+                }
+            });
+            var outcome = await _service.DownloadFolderAsync(session, dir, targetRoot, progress);
+            AppHost.Log.Info($"仓库页面下载文件夹 {dirLabel} 到 {targetRoot}：{outcome.Files} 个文件（{outcome.Bytes} 字节，其中 Git LFS 还原 {outcome.LfsFiles} 个）");
+            SetBusy(false);
+            if (outcome.Files == 0)
+            {
+                SetStatus($"该文件夹为空，已创建空文件夹：{outcome.DestinationPath}", false, true);
+            }
+            else
+            {
+                var lfs = outcome.LfsFiles > 0 ? $"，其中 {outcome.LfsFiles} 个 Git LFS 文件已还原为原始内容" : string.Empty;
+                SetStatus($"已下载 {outcome.Files} 个文件（{TaskManager.FormatBytes(outcome.Bytes)}）{lfs} 到文件夹：{outcome.DestinationPath}", false, true);
+            }
+        }
+        catch (UploadException ex)
+        {
+            SetBusy(false);
+            SetStatus("下载失败：" + ex.Message, true);
+            ShowError("下载失败", ex);
+        }
+        catch (Exception ex)
+        {
+            SetBusy(false);
+            SetStatus("下载失败：" + ex.Message, true);
+        }
+    }
+
     private void UploadFilesButton_Click(object sender, RoutedEventArgs e)
     {
         if (_busy || _session is null || _session.IsEmpty) return;
@@ -1020,6 +1151,16 @@ public partial class RepositoryPage : UserControl, INavigable
             if (answer != MessageBoxResult.Yes) return;
         }
 
+        if (plan.LargeFilesForLfs.Count > 0)
+        {
+            var lfsList = string.Join("\n  ", plan.LargeFilesForLfs.Take(5));
+            var lfsMore = plan.LargeFilesForLfs.Count > 5 ? $"\n  …等 {plan.LargeFilesForLfs.Count} 个" : string.Empty;
+            var answer = MessageBox.Show(Window.GetWindow(this),
+                $"以下 {plan.LargeFilesForLfs.Count} 个文件超过 100 MiB，将通过 Git LFS 上传（GitHub 仓库里保存指针文件，实际内容存入 LFS）：\n  {lfsList}{lfsMore}\n\n注意：Git LFS 会占用当前 GitHub 账号的 LFS 存储与带宽额度，超额时 GitHub 可能拒绝上传。仍要继续吗？",
+                "大文件将使用 Git LFS", MessageBoxButton.YesNo, MessageBoxImage.Information, MessageBoxResult.Yes);
+            if (answer != MessageBoxResult.Yes) return;
+        }
+
         var branch = _session.Branch;
         var repoName = _session.Repo.FullName;
         SetBusy(true, $"正在上传 {filesCount} 个文件到 {dirLabel}…");
@@ -1047,7 +1188,8 @@ public partial class RepositoryPage : UserControl, INavigable
             SetBusy(false);
             var extra = outcome.GeneratedCount > 0 ? $"、{outcome.GeneratedCount} 个空目录标记" : string.Empty;
             var overwritten = outcome.OverwrittenPaths.Count > 0 ? $"、覆盖 {outcome.OverwrittenPaths.Count} 个已有文件" : string.Empty;
-            SetStatus($"已上传 {outcome.UploadedPaths} 个文件{extra}{overwritten}到 {dirLabel} · 提交 {ShortSha(outcome.CommitSha)}（分支 {_session.Branch}）", false, true);
+            var lfsNote = outcome.LfsFiles.Count > 0 ? $"、{outcome.LfsFiles.Count} 个大文件经 Git LFS 上传" : string.Empty;
+            SetStatus($"已上传 {outcome.UploadedPaths} 个文件{extra}{overwritten}{lfsNote}到 {dirLabel} · 提交 {ShortSha(outcome.CommitSha)}（分支 {_session.Branch}）", false, true);
         }
         catch (UploadException ex)
         {

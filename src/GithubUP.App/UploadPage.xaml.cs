@@ -68,6 +68,7 @@ public partial class UploadPage : UserControl, INavigable
             PublicRadio.IsChecked = s.DefaultPublic;
             PrivateRadio.IsChecked = !s.DefaultPublic;
             BranchBox.Text = _mode == UploadMode.Quick ? s.DefaultBranch : string.Empty;
+            ReleaseMergeCheck.IsChecked = s.ReleaseMergeFolders;
         }
 
         RefreshAccounts();
@@ -84,6 +85,7 @@ public partial class UploadPage : UserControl, INavigable
         PublicRadio.IsChecked = s.DefaultPublic;
         PrivateRadio.IsChecked = !s.DefaultPublic;
         BranchBox.Text = _mode == UploadMode.Quick ? s.DefaultBranch : _mode == UploadMode.Sync ? string.Empty : BranchBox.Text;
+        ReleaseMergeCheck.IsChecked = s.ReleaseMergeFolders;
         RefreshPlan();
     }
 
@@ -171,6 +173,7 @@ public partial class UploadPage : UserControl, INavigable
         MessagePanel.Visibility = release ? Visibility.Collapsed : Visibility.Visible;
         VisibilityPanel.Visibility = _mode == UploadMode.Quick ? Visibility.Visible : Visibility.Collapsed;
         ExistingRepoNote.Visibility = _mode == UploadMode.Quick ? Visibility.Collapsed : Visibility.Visible;
+        ReleaseModeOptions.Visibility = release ? Visibility.Visible : Visibility.Collapsed;
         ExistingRepoNote.Text = sync
             ? "仓库同步只针对本地已有的 Git 仓库目录（里面有 .git）；远程仓库需要已存在。已有 origin 时按 origin 推送，没有时用上面的所有者/仓库名补上。"
             : "发布附件要求仓库已存在；tag 没有对应 Release 时会自动创建，标题默认等于 tag。同名附件不会悄悄覆盖。";
@@ -178,11 +181,24 @@ public partial class UploadPage : UserControl, INavigable
         {
             UploadMode.Quick => "提交到指定仓库分支；仓库不存在时自动创建。在你的原文件夹之外准备临时副本，不会偷偷 git init。",
             UploadMode.Sync => "在已有的本地 Git 仓库里提交并推送当前分支；与远程分歧时停下来说明原因，绝不强推。",
-            _ => "把安装包、压缩包等作为 Release 附件上传；文件夹会先打成一个 .zip 再作为一个附件上传。",
+            _ => ReleaseMergeCheck.IsChecked == false
+                ? "把安装包、压缩包等作为 Release 附件上传：非合并传输，文件夹里的每个文件作为独立附件（名称用 __ 表示目录层级）。"
+                : "把安装包、压缩包等作为 Release 附件上传；文件夹会先打成一个 .zip 再作为一个附件上传。",
         };
         DropHint.Text = sync
             ? "仓库同步一次只选择一个本地 Git 仓库目录，请拖入文件夹。"
-            : release ? "文件会成为独立附件；文件夹会先打成一个 .zip。支持中文路径。" : "文件、文件夹或两者混合都可以；支持中文路径。";
+            : release ? (ReleaseMergeCheck.IsChecked == false ? "文件会成为独立附件；文件夹内每个文件也分别成为独立附件（非合并传输）。支持中文路径。" : "文件会成为独立附件；文件夹会先打成一个 .zip。支持中文路径。") : "文件、文件夹或两者混合都可以；支持中文路径。";
+    }
+
+    private void ReleaseMergeCheck_Changed(object sender, RoutedEventArgs e)
+    {
+        if (!_ready)
+        {
+            return;
+        }
+
+        UpdateModeUi();
+        RefreshPlan();
     }
 
     private void DropZone_DragEnter(object sender, DragEventArgs e) => HandleDrag(e);
@@ -370,8 +386,9 @@ public partial class UploadPage : UserControl, INavigable
         }
 
         var settings = AppHost.Settings.Current;
-        var planner = new UploadPlanner(new IgnoreMatcher(settings.ExtraIgnores));
-        var plan = planner.Plan(new TaskRequest { Mode = _mode, Paths = _items.Select(i => i.FullPath).ToList() });
+        var planner = new UploadPlanner(new IgnoreMatcher(settings.ExtraIgnores), maxLfsFileBytes: settings.UseLfsForLargeFiles ? UploadPlanner.DefaultMaxLfsFileBytes : 0);
+        var mergeFolders = ReleaseMergeCheck.IsChecked != false;
+        var plan = planner.Plan(new TaskRequest { Mode = _mode, Paths = _items.Select(i => i.FullPath).ToList(), MergeReleaseFolders = mergeFolders });
         _lastPlan = plan;
         var warnings = new List<string>();
         warnings.AddRange(plan.Errors);
@@ -381,9 +398,14 @@ public partial class UploadPage : UserControl, INavigable
             warnings.Add("发现疑似密钥或证书文件：" + string.Join("、", plan.SensitiveFiles.Take(5)) + (plan.SensitiveFiles.Count > 5 ? " 等" : string.Empty) + "。开始上传前会再次询问，默认不上传。");
         }
 
+        if (_mode == UploadMode.Quick && plan.LargeFilesForLfs.Count > 0)
+        {
+            warnings.Add($"超过 100 MiB 的大文件 {plan.LargeFilesForLfs.Count} 个将使用 Git LFS 上传（占用 GitHub LFS 存储/带宽额度）：" + string.Join("、", plan.LargeFilesForLfs.Take(4)) + (plan.LargeFilesForLfs.Count > 4 ? " 等" : string.Empty));
+        }
+
         if (_mode == UploadMode.Release)
         {
-            PlanSummary.Text = $"将发布 {plan.Assets.Count} 个附件 · 忽略 {plan.IgnoredCount} 项";
+            PlanSummary.Text = $"将发布 {plan.Assets.Count} 个附件{(mergeFolders ? string.Empty : "（非合并传输）")} · 忽略 {plan.IgnoredCount} 项";
             PlanSize.Text = plan.TotalBytes > 0 ? "原始合计 " + TaskManager.FormatBytes(plan.TotalBytes) : string.Empty;
             PlanPathsList.ItemsSource = plan.Assets.Select(a => a.IsFolder
                 ? $"{a.AssetName}   ← 文件夹「{a.DisplayName}」的 {a.Files.Count} 个文件打成一个 zip（{TaskManager.FormatBytes(a.Size)}）"
@@ -481,6 +503,7 @@ public partial class UploadPage : UserControl, INavigable
             Visibility = PrivateRadio.IsChecked == true ? RepoVisibility.Private : RepoVisibility.Public,
             AccountId = (AccountCombo.SelectedItem as AccountVm)?.Info.Id,
             AssetConflict = AssetConflictPolicy.Ask,
+            MergeReleaseFolders = ReleaseMergeCheck.IsChecked != false,
         };
         if (_mode == UploadMode.Release)
         {
@@ -514,7 +537,8 @@ public partial class UploadPage : UserControl, INavigable
 
         if (_mode != UploadMode.Sync)
         {
-            var plan = _lastPlan ?? new UploadPlanner(new IgnoreMatcher(AppHost.Settings.Current.ExtraIgnores)).Plan(req);
+            var sNow = AppHost.Settings.Current;
+            var plan = _lastPlan ?? new UploadPlanner(new IgnoreMatcher(sNow.ExtraIgnores), maxLfsFileBytes: sNow.UseLfsForLargeFiles ? UploadPlanner.DefaultMaxLfsFileBytes : 0).Plan(req);
             if (plan.Errors.Count > 0 || plan.Conflicts.Count > 0)
             {
                 System.Windows.MessageBox.Show(Window.GetWindow(this), string.Join("\n", plan.Errors.Concat(plan.Conflicts)), "清单有问题", MessageBoxButton.OK, MessageBoxImage.Warning);

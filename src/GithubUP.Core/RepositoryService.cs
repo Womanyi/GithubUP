@@ -1,4 +1,5 @@
 using System.Text;
+using System.Security.Cryptography;
 
 namespace GithubUP.Core;
 
@@ -80,6 +81,28 @@ public sealed class RepoUploadOutcome
     public string Branch { get; set; } = string.Empty;
     public string Message { get; set; } = string.Empty;
     public List<string> OverwrittenPaths { get; set; } = new();
+    /// <summary>通过 Git LFS 上传的文件（仓库内相对路径）。</summary>
+    public List<string> LfsFiles { get; set; } = new();
+}
+
+public sealed class RepoDownloadProgress
+{
+    public int CompletedFiles { get; set; }
+    public int TotalFiles { get; set; }
+    public string CurrentItem { get; set; } = string.Empty;
+    public long BytesDone { get; set; }
+    public long TotalBytes { get; set; }
+    public double Percent { get; set; }
+}
+
+public sealed class RepoDownloadOutcome
+{
+    /// <summary>下载得到的文件数量（单文件为 1，空文件夹为 0）。</summary>
+    public int Files { get; set; }
+    public long Bytes { get; set; }
+    public string DestinationPath { get; set; } = string.Empty;
+    /// <summary>其中从 Git LFS 还原的原始对象数量。</summary>
+    public int LfsFiles { get; set; }
 }
 
 /// <summary>把仓库的扁平 blob 列表整理成当前目录下的文件夹与文件（文件夹优先，按名称排序）。</summary>
@@ -156,12 +179,14 @@ public sealed class RepositoryService
     private readonly AccountService _accounts;
     private readonly SettingsService _settings;
     private readonly Func<AppSettings, IGitHubRepositoryApi> _apiFactory;
+    private readonly long _maxInlineFileBytes;
 
-    public RepositoryService(AccountService accounts, SettingsService settings, Func<AppSettings, IGitHubRepositoryApi>? apiFactory = null)
+    public RepositoryService(AccountService accounts, SettingsService settings, Func<AppSettings, IGitHubRepositoryApi>? apiFactory = null, long maxInlineFileBytes = UploadPlanner.DefaultMaxFileBytes)
     {
         _accounts = accounts;
         _settings = settings;
         _apiFactory = apiFactory ?? (s => GitHubClient.Create(s));
+        _maxInlineFileBytes = maxInlineFileBytes;
     }
 
     public async Task<RepoSession> OpenAsync(string? accountId, string owner, string repo, string? branch, CancellationToken ct = default)
@@ -328,6 +353,397 @@ public sealed class RepositoryService
         }
     }
 
+    /// <summary>把仓库当前分支的单个文件原样下载到指定本地路径（保留二进制内容；Git LFS 指针会还原为原始对象）。</summary>
+    public async Task<RepoDownloadOutcome> DownloadFileAsync(RepoSession session, string path, string destinationPath, Action<long>? onProgress = null, CancellationToken ct = default)
+    {
+        var normalized = NormalizeRepoPath(path);
+        if (string.IsNullOrWhiteSpace(destinationPath))
+        {
+            throw new UploadException("invalid_args", "请选择要保存到的本地文件路径。");
+        }
+
+        var entry = session.Files.FirstOrDefault(f => string.Equals(f.Path, normalized, StringComparison.Ordinal) && string.Equals(f.Type, "blob", StringComparison.OrdinalIgnoreCase));
+        if (entry is null)
+        {
+            throw new UploadException("not_found", $"当前分支（{session.Branch}）的文件列表里找不到 {normalized}。它可能已被移动或删除，请点击「刷新」。");
+        }
+
+        var fullDest = Path.GetFullPath(destinationPath);
+        var parent = Path.GetDirectoryName(fullDest);
+        var temp = fullDest + ".githubup-part-" + Guid.NewGuid().ToString("N")[..8];
+        var (owner, repo) = SplitRepo(session);
+        var (_, token) = _accounts.Resolve(session.AccountId);
+        var api = _apiFactory(_settings.Current);
+        try
+        {
+            if (!string.IsNullOrEmpty(parent))
+            {
+                Directory.CreateDirectory(parent);
+            }
+
+            onProgress?.Invoke(0);
+            var lfs = await DownloadBlobOrLfsAsync(api, token, owner, repo, entry, temp, onProgress, ct).ConfigureAwait(false);
+            File.Move(temp, fullDest, overwrite: true);
+            var bytes = new FileInfo(fullDest).Length;
+            onProgress?.Invoke(bytes);
+            return new RepoDownloadOutcome { Files = 1, Bytes = bytes, DestinationPath = fullDest, LfsFiles = lfs ? 1 : 0 };
+        }
+        catch (UploadException)
+        {
+            throw;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
+        {
+            throw new UploadException("io", $"写入本地文件失败：{fullDest}（{ex.Message}）");
+        }
+        finally
+        {
+            TryDeleteTemp(temp);
+            (api as IDisposable)?.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// 把仓库当前分支的某个目录（空字符串表示仓库根）完整下载为本地真实文件夹：递归保留所有子目录与文件名，不打包成压缩包。
+    /// destinationRoot 是本地目标文件夹（不存在会创建；同名本地文件会被覆盖，其他已有文件保留）。
+    /// </summary>
+    public async Task<RepoDownloadOutcome> DownloadFolderAsync(RepoSession session, string? directoryPath, string destinationRoot, Action<RepoDownloadProgress>? onProgress = null, CancellationToken ct = default)
+    {
+        var dir = (directoryPath ?? string.Empty).Trim().Replace('\\', '/').Trim('/');
+        if (dir.Length > 0)
+        {
+            dir = NormalizeRepoPath(dir);
+        }
+
+        if (string.IsNullOrWhiteSpace(destinationRoot))
+        {
+            throw new UploadException("invalid_args", "请选择要下载到的本地文件夹路径。");
+        }
+
+        if (session.Truncated)
+        {
+            throw new UploadException("too_large", "这个仓库的目录树太大，GitHub 只返回了部分内容（truncated），无法保证整文件夹下载完整。可以进入更小的子文件夹下载，或下载单个文件。");
+        }
+
+        var prefix = dir.Length == 0 ? string.Empty : dir + "/";
+        var entries = session.Files
+            .Where(f => string.Equals(f.Type, "blob", StringComparison.OrdinalIgnoreCase) && (prefix.Length == 0 || f.Path.StartsWith(prefix, StringComparison.Ordinal)))
+            .OrderBy(f => f.Path, StringComparer.Ordinal)
+            .ToList();
+        var fullRoot = Path.GetFullPath(destinationRoot);
+        var rootWithSep = fullRoot.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+
+        // 先校验全部相对路径与本地冲突，再开始写盘，避免下载到一半才发现不兼容的路径。
+        var filesToWrite = new List<(GitHubTreeEntry Entry, string Relative, string FullPath)>();
+        var fileSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var dirSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var entry in entries)
+        {
+            var rel = prefix.Length == 0 ? entry.Path : entry.Path[prefix.Length..];
+            var relOs = ValidateRelativeLocalPath(rel);
+            var full = Path.GetFullPath(Path.Combine(fullRoot, relOs));
+            if (!full.StartsWith(rootWithSep, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new UploadException("invalid_path", $"仓库文件路径不安全，拒绝写到目标文件夹之外：{entry.Path}");
+            }
+
+            if (!fileSet.Add(full))
+            {
+                throw new UploadException("name_conflict", $"仓库中存在仅大小写不同的文件，在 Windows 上无法同时保存为独立文件：{entry.Path}。请分别单独下载。");
+            }
+
+            var cursor = Path.GetDirectoryName(full);
+            while (!string.IsNullOrEmpty(cursor) && cursor.StartsWith(rootWithSep, StringComparison.OrdinalIgnoreCase))
+            {
+                dirSet.Add(cursor);
+                cursor = Path.GetDirectoryName(cursor);
+            }
+
+            filesToWrite.Add((entry, rel, full));
+        }
+
+        if (fileSet.Overlaps(dirSet))
+        {
+            var conflict = fileSet.First(p => dirSet.Contains(p));
+            throw new UploadException("name_conflict", $"仓库中同时存在同名文件和同名文件夹（或仅大小写不同），在 Windows 上无法直接还原成文件夹：{conflict}");
+        }
+
+        var (owner, repo) = SplitRepo(session);
+        var (_, token) = _accounts.Resolve(session.AccountId);
+        var api = _apiFactory(_settings.Current);
+        var downloaded = 0;
+        var lfsCount = 0;
+        long bytesDone = 0;
+        var treeBytes = entries.Sum(e => Math.Max(0, e.Size));
+        try
+        {
+            Directory.CreateDirectory(fullRoot);
+            foreach (var item in filesToWrite)
+            {
+                ct.ThrowIfCancellationRequested();
+                var index = downloaded + 1;
+                var localDir = Path.GetDirectoryName(item.FullPath);
+                if (!string.IsNullOrEmpty(localDir))
+                {
+                    Directory.CreateDirectory(localDir);
+                }
+
+                var temp = item.FullPath + ".githubup-part-" + Guid.NewGuid().ToString("N")[..8];
+                var baseBytes = bytesDone;
+                var lastReport = -1L;
+                var currentItem = item.Entry.Path;
+                Action<long> onBytes = sent =>
+                {
+                    var current = baseBytes + sent;
+                    if (current - lastReport < 256 * 1024 && sent < Math.Max(0, item.Entry.Size))
+                    {
+                        return;
+                    }
+
+                    lastReport = current;
+                    onProgress?.Invoke(new RepoDownloadProgress
+                    {
+                        CompletedFiles = index - 1,
+                        TotalFiles = filesToWrite.Count,
+                        CurrentItem = currentItem,
+                        BytesDone = current,
+                        TotalBytes = Math.Max(treeBytes, current),
+                        Percent = filesToWrite.Count > 0 ? (index - 1) * 100.0 / filesToWrite.Count : 100,
+                    });
+                };
+                onProgress?.Invoke(new RepoDownloadProgress
+                {
+                    CompletedFiles = index - 1,
+                    TotalFiles = filesToWrite.Count,
+                    CurrentItem = currentItem,
+                    BytesDone = bytesDone,
+                    TotalBytes = Math.Max(treeBytes, bytesDone),
+                    Percent = filesToWrite.Count > 0 ? (index - 1) * 100.0 / filesToWrite.Count : 100,
+                });
+                try
+                {
+                    var lfs = await DownloadBlobOrLfsAsync(api, token, owner, repo, item.Entry, temp, onBytes, ct).ConfigureAwait(false);
+                    if (lfs)
+                    {
+                        lfsCount++;
+                    }
+
+                    File.Move(temp, item.FullPath, overwrite: true);
+                }
+                finally
+                {
+                    TryDeleteTemp(temp);
+                }
+
+                downloaded++;
+                bytesDone += new FileInfo(item.FullPath).Length;
+                onProgress?.Invoke(new RepoDownloadProgress
+                {
+                    CompletedFiles = downloaded,
+                    TotalFiles = filesToWrite.Count,
+                    CurrentItem = currentItem,
+                    BytesDone = bytesDone,
+                    TotalBytes = Math.Max(treeBytes, bytesDone),
+                    Percent = filesToWrite.Count > 0 ? downloaded * 100.0 / filesToWrite.Count : 100,
+                });
+            }
+
+            if (filesToWrite.Count == 0)
+            {
+                onProgress?.Invoke(new RepoDownloadProgress { CompletedFiles = 0, TotalFiles = 0, BytesDone = 0, TotalBytes = 0, Percent = 100 });
+            }
+
+            return new RepoDownloadOutcome { Files = downloaded, Bytes = bytesDone, DestinationPath = fullRoot, LfsFiles = lfsCount };
+        }
+        catch (UploadException)
+        {
+            throw;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
+        {
+            throw new UploadException("io", $"写入本地文件夹失败：{fullRoot}（已下载 {downloaded}/{filesToWrite.Count} 个文件；{ex.Message}）");
+        }
+        finally
+        {
+            (api as IDisposable)?.Dispose();
+        }
+    }
+
+    /// <summary>把任意名字转成 Windows 上可用的单段文件名（用于建议保存名与新建的目标文件夹名）。</summary>
+    public static string SanitizeLocalName(string? name)
+    {
+        var raw = (name ?? string.Empty).Trim().TrimEnd('.', ' ');
+        if (raw.Length == 0)
+        {
+            return "download";
+        }
+
+        var builder = new StringBuilder(raw.Length);
+        foreach (var ch in raw)
+        {
+            builder.Append(ch < 0x20 || "<>:\"/\\|?*".IndexOf(ch) >= 0 ? '_' : ch);
+        }
+
+        var result = builder.ToString().Trim().TrimEnd('.', ' ');
+        if (result.Length == 0)
+        {
+            result = "download";
+        }
+
+        return IsReservedWindowsName(result) ? "_" + result : result;
+    }
+
+    private async Task<bool> DownloadBlobOrLfsAsync(IGitHubRepositoryApi api, string token, string owner, string repo, GitHubTreeEntry entry, string tempPath, Action<long>? onProgress, CancellationToken ct)
+    {
+        await using (var fs = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None, 81920, useAsync: true))
+        {
+            await api.DownloadBlobToFileAsync(token, owner, repo, entry.Sha, fs, onProgress, ct).ConfigureAwait(false);
+        }
+
+        // Git LFS 指针文件很小：检查已下载内容是否为 LFS 指针，是则再下载真正的对象替换。
+        var tempInfo = new FileInfo(tempPath);
+        if (tempInfo.Length > 1024)
+        {
+            return false;
+        }
+
+        string text;
+        using (var fs = new FileStream(tempPath, FileMode.Open, FileAccess.Read, FileShare.Read, 1024, useAsync: true))
+        using (var reader = new StreamReader(fs, new UTF8Encoding(false, false), detectEncodingFromByteOrderMarks: false, bufferSize: 1024, leaveOpen: false))
+        {
+            text = await reader.ReadToEndAsync(ct).ConfigureAwait(false);
+        }
+
+        if (!TryParseLfsPointer(text, out var oid, out var size))
+        {
+            return false;
+        }
+
+        var batch = await api.LfsBatchDownloadAsync(token, owner, repo, new[] { new LfsObjectSpec { Oid = oid, Size = size } }, ct).ConfigureAwait(false);
+        var obj = (batch.Objects ?? new List<LfsBatchResponseObject>()).FirstOrDefault(o => string.Equals(o.Oid, oid, StringComparison.OrdinalIgnoreCase));
+        if (obj is null)
+        {
+            throw new UploadException("lfs_failed", $"Git LFS 批量响应缺少要下载的对象 {oid}，无法还原文件 {entry.Path}。");
+        }
+
+        if (obj.Error is not null)
+        {
+            throw new UploadException("lfs_failed", $"Git LFS 拒绝下载对象（{entry.Path}）：{obj.Error.Message}（code {obj.Error.Code}）。");
+        }
+
+        var action = obj.Actions?.Download;
+        if (action is null)
+        {
+            throw new UploadException("lfs_failed", $"Git LFS 没有返回对象 {oid} 的下载动作，无法还原文件 {entry.Path}。");
+        }
+
+        await using (var fs = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None, 81920, useAsync: true))
+        {
+            await api.LfsDownloadObjectAsync(action, fs, onProgress, ct).ConfigureAwait(false);
+        }
+
+        return true;
+    }
+
+    private static bool TryParseLfsPointer(string text, out string oid, out long size)
+    {
+        oid = string.Empty;
+        size = 0;
+        var lines = text.Replace("\r\n", "\n").Split('\n');
+        if (lines.Length < 3 || lines[0].Trim() != "version https://git-lfs.github.com/spec/v1")
+        {
+            return false;
+        }
+
+        string? foundOid = null;
+        long? foundSize = null;
+        foreach (var line in lines.Skip(1))
+        {
+            if (line.StartsWith("oid sha256:", StringComparison.Ordinal))
+            {
+                foundOid = line["oid sha256:".Length..].Trim();
+            }
+            else if (line.StartsWith("size ", StringComparison.Ordinal))
+            {
+                if (long.TryParse(line["size ".Length..].Trim(), out var parsed) && parsed >= 0)
+                {
+                    foundSize = parsed;
+                }
+            }
+        }
+
+        if (string.IsNullOrEmpty(foundOid) || foundOid.Length != 64 || !foundOid.All(Uri.IsHexDigit) || foundSize is null)
+        {
+            return false;
+        }
+
+        oid = foundOid.ToLowerInvariant();
+        size = foundSize.Value;
+        return true;
+    }
+
+    private static string ValidateRelativeLocalPath(string rel)
+    {
+        if (string.IsNullOrEmpty(rel))
+        {
+            throw new UploadException("invalid_path", "仓库文件路径为空。");
+        }
+
+        var segments = rel.Split('/');
+        var parts = new string[segments.Length];
+        for (var i = 0; i < segments.Length; i++)
+        {
+            var seg = segments[i];
+            if (seg.Length == 0 || seg == "." || seg == ".." || seg.EndsWith('.') || seg.EndsWith(' ') || seg.StartsWith(' '))
+            {
+                throw new UploadException("invalid_path", $"仓库中的路径无法在 Windows 上直接保存为文件夹：{rel}");
+            }
+
+            foreach (var ch in seg)
+            {
+                if (ch < 0x20 || ch == 0x7f || "<>:\"/\\|?*".IndexOf(ch) >= 0)
+                {
+                    throw new UploadException("invalid_path", $"仓库中的路径包含 Windows 不支持的字符，不能直接下载成文件夹：{rel}。可以单独下载该文件并另存为。");
+                }
+            }
+
+            if (IsReservedWindowsName(seg))
+            {
+                throw new UploadException("invalid_path", $"仓库中的路径使用了 Windows 保留名称，不能直接下载成文件夹：{rel}。可以单独下载该文件并另存为。");
+            }
+
+            parts[i] = seg;
+        }
+
+        return Path.Combine(parts);
+    }
+
+    private static bool IsReservedWindowsName(string name)
+    {
+        var stem = name.Split('.')[0].TrimEnd(' ').ToUpperInvariant();
+        if (stem is "CON" or "PRN" or "AUX" or "NUL")
+        {
+            return true;
+        }
+
+        return stem.Length == 4 && (stem.StartsWith("COM", StringComparison.Ordinal) || stem.StartsWith("LPT", StringComparison.Ordinal)) && stem[3] is >= '1' and <= '9';
+    }
+
+    private static void TryDeleteTemp(string path)
+    {
+        try
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+        catch
+        {
+            // 清理临时文件失败不影响主流程；下次选择覆盖即可。
+        }
+    }
+
     public async Task<FileCommitOutcome> SaveFileAsync(RepoSession session, string path, string text, string? existingSha, string? message, CancellationToken ct = default)
     {
         var normalized = NormalizeRepoPath(path);
@@ -414,7 +830,7 @@ public sealed class RepositoryService
         var settings = _settings.Current;
         var dirRaw = (targetDirectory ?? string.Empty).Trim().Trim('/');
         var normalizedDir = dirRaw.Length == 0 ? string.Empty : NormalizeRepoPath(dirRaw);
-        var plan = new UploadPlanner(new IgnoreMatcher(settings.ExtraIgnores)).Plan(new TaskRequest
+        var plan = new UploadPlanner(new IgnoreMatcher(settings.ExtraIgnores), maxFileBytes: _maxInlineFileBytes, maxLfsFileBytes: settings.UseLfsForLargeFiles ? UploadPlanner.DefaultMaxLfsFileBytes : 0).Plan(new TaskRequest
         {
             Mode = UploadMode.Quick,
             Paths = (localPaths ?? Array.Empty<string>()).ToList(),
@@ -502,13 +918,24 @@ public sealed class RepositoryService
             var index = 0;
             string? emptyBlobSha = null;
             var entries = new List<GitTreeUploadEntry>();
-            onProgress?.Invoke(new RepoUploadProgress { CompletedFiles = 0, TotalFiles = targets.Count, BytesDone = 0, TotalBytes = totalBytes, Percent = 0 });
+            var pendingLfs = new List<(string TargetPath, string SourcePath, long Size, string Oid)>();
+            var markerCount = targets.Count(t => t.Marker);
+            void ReportProgress(int completed, string current, long bytes) => onProgress?.Invoke(new RepoUploadProgress
+            {
+                CompletedFiles = completed,
+                TotalFiles = targets.Count,
+                CurrentItem = current,
+                BytesDone = bytes,
+                TotalBytes = totalBytes,
+                Percent = totalBytes > 0 ? Math.Min(100, bytes * 100.0 / totalBytes) : targets.Count > 0 ? completed * 100.0 / targets.Count : 0,
+            });
+            ReportProgress(0, string.Empty, 0);
             foreach (var target in targets)
             {
                 ct.ThrowIfCancellationRequested();
                 index++;
-                onProgress?.Invoke(new RepoUploadProgress { CompletedFiles = index - 1, TotalFiles = targets.Count, CurrentItem = target.TargetPath, BytesDone = doneBytes, TotalBytes = totalBytes, Percent = totalBytes > 0 ? doneBytes * 100.0 / totalBytes : (index - 1) * 100.0 / targets.Count });
-                string blobSha;
+                ReportProgress(index - 1, target.TargetPath, doneBytes);
+                string? blobSha = null;
                 if (target.Marker)
                 {
                     emptyBlobSha ??= await api.CreateBlobAsync(token, owner, repo, Array.Empty<byte>(), ct).ConfigureAwait(false);
@@ -516,27 +943,166 @@ public sealed class RepositoryService
                 }
                 else
                 {
-                    byte[] bytes;
+                    long fileLength;
                     try
                     {
-                        bytes = await File.ReadAllBytesAsync(target.SourcePath, ct).ConfigureAwait(false);
+                        fileLength = new FileInfo(target.SourcePath).Length;
                     }
                     catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                     {
                         throw new UploadException("io", $"读取本地文件失败：{target.TargetPath}（{ex.Message}）");
                     }
 
-                    if (bytes.LongLength > UploadPlanner.DefaultMaxFileBytes)
+                    var baseDone = doneBytes;
+                    var filePathForProgress = target.TargetPath;
+                    var lastReported = -1L;
+                    void ReportFileBytes(long sentRaw)
                     {
-                        throw new UploadException("too_large", $"文件 {target.TargetPath} 为 {TaskManager.FormatBytes(bytes.LongLength)}，超过 100MB 的普通 Git 限制。");
+                        var currentDone = baseDone + Math.Min(sentRaw, fileLength);
+                        // 大文件流式上传时每 ~512 KiB 报告一次进度，避免数十万次 UI 更新；文件结束时一定报告。
+                        if (currentDone - lastReported < 512 * 1024 && currentDone < baseDone + fileLength)
+                        {
+                            return;
+                        }
+
+                        lastReported = currentDone;
+                        ReportProgress(index - 1, filePathForProgress, currentDone);
                     }
 
-                    blobSha = await api.CreateBlobAsync(token, owner, repo, bytes, ct).ConfigureAwait(false);
+                    if (fileLength > _maxInlineFileBytes)
+                    {
+                        if (!settings.UseLfsForLargeFiles)
+                        {
+                            throw new UploadException("too_large", $"文件 {target.TargetPath} 为 {TaskManager.FormatBytes(fileLength)}，超过普通 Git 100 MiB 限制，且当前未开启大文件 Git LFS。请在「设置」中开启，或改用 Release 附件（单附件上限 2GB）。");
+                        }
+
+                        if (fileLength > UploadPlanner.DefaultMaxLfsFileBytes)
+                        {
+                            throw new UploadException("too_large", $"文件 {target.TargetPath} 为 {fileLength} 字节，超过 GitHub 单文件 2GB 上限（Git LFS 与 Release 附件均无法超过 2GB），请先拆分文件。");
+                        }
+
+                        string oid;
+                        try
+                        {
+                            oid = await HashFileSha256Async(target.SourcePath, sent => ReportFileBytes(sent), ct).ConfigureAwait(false);
+                        }
+                        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                        {
+                            throw new UploadException("io", $"读取本地文件失败：{target.TargetPath}（{ex.Message}）");
+                        }
+
+                        pendingLfs.Add((target.TargetPath, target.SourcePath, fileLength, oid));
+                        continue;
+                    }
+
+                    try
+                    {
+                        blobSha = await api.CreateBlobFromFileAsync(token, owner, repo, target.SourcePath, ReportFileBytes, ct).ConfigureAwait(false);
+                    }
+                    catch (UploadException ex) when (ex.Code is "validation" or "too_large" or "conflict")
+                    {
+                        throw new UploadException("too_large", $"GitHub 拒绝了文件 {target.TargetPath} 的内容上传（可能超过 Blob API 大小上限或触发了仓库限制）。可尝试改用「上传」页快速上传，或把该文件作为 Release 附件上传（单附件上限 2GB）。", ex.Detail);
+                    }
                 }
 
-                entries.Add(new GitTreeUploadEntry { Path = target.TargetPath, Sha = blobSha, Mode = "100644" });
+                entries.Add(new GitTreeUploadEntry { Path = target.TargetPath, Sha = blobSha!, Mode = "100644" });
                 doneBytes += target.Size;
-                onProgress?.Invoke(new RepoUploadProgress { CompletedFiles = index, TotalFiles = targets.Count, CurrentItem = target.TargetPath, BytesDone = doneBytes, TotalBytes = totalBytes, Percent = totalBytes > 0 ? doneBytes * 100.0 / totalBytes : index * 100.0 / targets.Count });
+                ReportProgress(index, target.TargetPath, doneBytes);
+            }
+
+            var lfsFiles = new List<string>();
+            if (pendingLfs.Count > 0)
+            {
+                var batch = await api.LfsBatchUploadAsync(token, owner, repo, pendingLfs.Select(p => new LfsObjectSpec { Oid = p.Oid, Size = p.Size }).ToList(), ct).ConfigureAwait(false);
+                var responseByOid = (batch.Objects ?? new List<LfsBatchResponseObject>()).GroupBy(o => o.Oid, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
+                var lfsCompleted = targets.Count - pendingLfs.Count;
+                foreach (var item in pendingLfs)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    if (!responseByOid.TryGetValue(item.Oid, out var responseObject))
+                    {
+                        throw new UploadException("lfs_failed", $"Git LFS 批量响应缺少对象 {item.Oid}（{item.TargetPath}）。");
+                    }
+
+                    if (responseObject.Error is not null)
+                    {
+                        throw new UploadException("lfs_failed", $"Git LFS 拒绝对象 {item.TargetPath}：{responseObject.Error.Message}（code {responseObject.Error.Code}）。");
+                    }
+
+                    var baseDone = doneBytes;
+                    var lfsPath = item.TargetPath;
+                    var lfsSize = item.Size;
+                    var lastReported = -1L;
+                    var currentCount = lfsCompleted;
+                    void ReportLfsBytes(long sentRaw)
+                    {
+                        var currentDone = baseDone + Math.Min(sentRaw, lfsSize);
+                        if (currentDone - lastReported < 512 * 1024 && currentDone < baseDone + lfsSize)
+                        {
+                            return;
+                        }
+
+                        lastReported = currentDone;
+                        ReportProgress(currentCount, lfsPath, currentDone);
+                    }
+
+                    ReportProgress(currentCount, lfsPath, doneBytes);
+                    if (responseObject.Actions?.Upload is not null)
+                    {
+                        await api.LfsUploadObjectAsync(responseObject.Actions.Upload, item.SourcePath, sent => ReportLfsBytes(sent), ct).ConfigureAwait(false);
+                    }
+
+                    var pointer = $"version https://git-lfs.github.com/spec/v1\noid sha256:{item.Oid}\nsize {item.Size}\n";
+                    var pointerBlob = await api.CreateBlobAsync(token, owner, repo, Encoding.UTF8.GetBytes(pointer), ct).ConfigureAwait(false);
+                    entries.Add(new GitTreeUploadEntry { Path = item.TargetPath, Sha = pointerBlob, Mode = "100644" });
+                    lfsFiles.Add(item.TargetPath);
+                    lfsCompleted++;
+                    doneBytes += item.Size;
+                    ReportProgress(lfsCompleted, item.TargetPath, doneBytes);
+                }
+
+                // 为通过 LFS 上传的路径写入 .gitattributes（保留已有内容，已存在的同一规则不重复添加）。
+                var attributesText = string.Empty;
+                var attributesFile = await api.GetFileAsync(token, owner, repo, ".gitattributes", session.Branch, ct).ConfigureAwait(false);
+                if (attributesFile is not null && string.Equals(attributesFile.Type, "file", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrEmpty(attributesFile.Content))
+                {
+                    try
+                    {
+                        attributesText = Encoding.UTF8.GetString(Convert.FromBase64String(attributesFile.Content.Replace("\n", string.Empty).Replace("\r", string.Empty)));
+                    }
+                    catch (FormatException)
+                    {
+                        attributesText = string.Empty;
+                    }
+                }
+
+                var existingLines = new HashSet<string>(attributesText.Replace("\r\n", "\n").Split('\n').Select(l => l.Trim()).Where(l => l.Length > 0), StringComparer.Ordinal);
+                var newLines = new List<string>();
+                foreach (var lfsPath in lfsFiles)
+                {
+                    var line = EscapeGitAttributesPattern(lfsPath) + " filter=lfs diff=lfs merge=lfs -text";
+                    if (existingLines.Add(line))
+                    {
+                        newLines.Add(line);
+                    }
+                }
+
+                if (newLines.Count > 0)
+                {
+                    var builder = new StringBuilder(attributesText);
+                    if (builder.Length > 0 && builder[^1] != '\n')
+                    {
+                        builder.Append('\n');
+                    }
+
+                    foreach (var line in newLines)
+                    {
+                        builder.Append(line).Append('\n');
+                    }
+
+                    var attrBlob = await api.CreateBlobAsync(token, owner, repo, Encoding.UTF8.GetBytes(builder.ToString()), ct).ConfigureAwait(false);
+                    entries.Add(new GitTreeUploadEntry { Path = ".gitattributes", Sha = attrBlob, Mode = "100644" });
+                }
             }
 
             message = string.IsNullOrWhiteSpace(message) ? AppPaths.DefaultCommitMessage : message.Trim();
@@ -560,19 +1126,73 @@ public sealed class RepositoryService
             return new RepoUploadOutcome
             {
                 UploadedPaths = plan.Files.Count,
-                GeneratedCount = entries.Count - plan.Files.Count,
+                GeneratedCount = markerCount,
                 TotalBytes = plan.TotalBytes,
                 CommitSha = commitSha,
                 CommitHtmlUrl = session.Repo.HtmlUrl.TrimEnd('/') + "/commit/" + commitSha,
                 Branch = session.Branch,
                 Message = message,
                 OverwrittenPaths = preview.OverwrittenPaths,
+                LfsFiles = lfsFiles,
             };
         }
         finally
         {
             (api as IDisposable)?.Dispose();
         }
+    }
+
+    private static async Task<string> HashFileSha256Async(string filePath, Action<long>? onBytes, CancellationToken ct)
+    {
+        using var sha = SHA256.Create();
+        await using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, useAsync: true);
+        var buffer = new byte[81920];
+        long sent = 0;
+        int read;
+        while ((read = await fs.ReadAsync(buffer.AsMemory(0, buffer.Length), ct).ConfigureAwait(false)) > 0)
+        {
+            sha.TransformBlock(buffer, 0, read, null, 0);
+            sent += read;
+            onBytes?.Invoke(sent);
+        }
+
+        sha.TransformFinalBlock(Array.Empty<byte>(), 0, 0);
+        return Convert.ToHexString(sha.Hash!).ToLowerInvariant();
+    }
+
+    private static string EscapeGitAttributesPattern(string path)
+    {
+        var sb = new StringBuilder(path.Length + 16);
+        for (var i = 0; i < path.Length; i++)
+        {
+            var ch = path[i];
+            if (ch == ' ' || ch == '\t')
+            {
+                sb.Append("[[:space:]]");
+            }
+            else if (ch == '[')
+            {
+                sb.Append("[[]");
+            }
+            else if (ch == '*')
+            {
+                sb.Append("[*]");
+            }
+            else if (ch == '?')
+            {
+                sb.Append("[?]");
+            }
+            else if (ch == '#' && i == 0)
+            {
+                sb.Append("[#]");
+            }
+            else
+            {
+                sb.Append(ch);
+            }
+        }
+
+        return sb.ToString();
     }
 
     /// <summary>校验并规范化仓库内相对路径（正斜杠、不允许空段、.、..、.git、非法字符与尾随点/空格）。</summary>

@@ -1,5 +1,5 @@
 GithubUP · 第三方与资源版权声明
-版本：随 GithubUP 0.3.0 发布（2026-12-27）
+版本：随 GithubUP 0.4.0 发布（2026-12-27）
 开发者：ManYi（LuLu）　womanyi2023@outlook.com
 
 GithubUP 本身按 GPL-3.0-or-later 发布，版权所有 © 2026 ManYi（LuLu）。
@@ -31,7 +31,7 @@ GithubUP 本身按 GPL-3.0-or-later 发布，版权所有 © 2026 ManYi（LuLu�
 5. 7-Zip
    - 权利人：Copyright (C) 1999-2026 Igor Pavlov。
    - 许可证：GNU LGPL 2.1 及 BSD 3-clause（详见 docs\third-party\7zip-License.txt）。
-   - 用途：仅在开发/发布阶段把绿色版目录压缩为 .7z 文件；最终发布的 GithubUP 程序不调用、不捆绑 7-Zip。设置与界面中提到的 7-Zip 仅指用户系统上可能已安装的压缩软件。
+   - 用途：GithubUP 安装包与绿色包在 tools\7z\ 目录内置 7z.exe 与 7z.dll（并附 License.txt）：当 Release 附件超过 2GB 时，程序调用内置 7-Zip 以仅存储（-mx=0）方式生成每卷 2000MB 的 .7z.001/.7z.002… 分卷后再上传；不会调用用户系统上安装的 7-Zip，也不用于其它上传模式。开发/发布阶段另外使用 7-Zip 把绿色版目录打包为 .7z 发行文件。
 
 6. DeepSeek Harness（DSH）
    - 权利人：DeepSeek（及相关贡献者）。

@@ -108,6 +108,44 @@ public sealed class GitHubFileCommit
     public string? CommitHtmlUrl { get; set; }
 }
 
+public sealed class LfsObjectSpec
+{
+    [JsonPropertyName("oid")] public string Oid { get; set; } = string.Empty;
+    [JsonPropertyName("size")] public long Size { get; set; }
+}
+
+public sealed class LfsUploadAction
+{
+    [JsonPropertyName("href")] public string Href { get; set; } = string.Empty;
+    [JsonPropertyName("header")] public Dictionary<string, string> Header { get; set; } = new();
+}
+
+public sealed class LfsActions
+{
+    [JsonPropertyName("upload")] public LfsUploadAction? Upload { get; set; }
+    [JsonPropertyName("download")] public LfsUploadAction? Download { get; set; }
+}
+
+public sealed class LfsError
+{
+    [JsonPropertyName("code")] public int Code { get; set; }
+    [JsonPropertyName("message")] public string? Message { get; set; }
+}
+
+public sealed class LfsBatchResponseObject
+{
+    [JsonPropertyName("oid")] public string Oid { get; set; } = string.Empty;
+    [JsonPropertyName("size")] public long Size { get; set; }
+    [JsonPropertyName("actions")] public LfsActions? Actions { get; set; }
+    [JsonPropertyName("error")] public LfsError? Error { get; set; }
+}
+
+public sealed class LfsBatchResponse
+{
+    [JsonPropertyName("transfer")] public string? Transfer { get; set; }
+    [JsonPropertyName("objects")] public List<LfsBatchResponseObject> Objects { get; set; } = new();
+}
+
 /// <summary>仓库浏览与图形化编辑所需的只读/写入接口（Contents 与 Git Trees）。</summary>
 public interface IGitHubRepositoryApi
 {
@@ -119,9 +157,21 @@ public interface IGitHubRepositoryApi
     Task<GitHubFileCommit> DeleteFileAsync(string token, string owner, string repo, string path, string sha, string message, string branch, string authorName, string authorEmail, CancellationToken ct);
     // Git Data API：一次上传多个文件/文件夹只生成一个提交。
     Task<string> CreateBlobAsync(string token, string owner, string repo, byte[] content, CancellationToken ct);
+    /// <summary>流式读取本地文件并以 base64 JSON 上传为 Git blob（支持到 100 MiB，不把整个文件读进内存，不套用普通 API 的 45 秒超时）。</summary>
+    Task<string> CreateBlobFromFileAsync(string token, string owner, string repo, string filePath, Action<long>? onProgress, CancellationToken ct);
     Task<string> CreateTreeAsync(string token, string owner, string repo, string baseTreeSha, IReadOnlyList<GitTreeUploadEntry> entries, CancellationToken ct);
     Task<string> CreateCommitAsync(string token, string owner, string repo, string message, string treeSha, string parentSha, string authorName, string authorEmail, CancellationToken ct);
     Task UpdateRefAsync(string token, string owner, string repo, string branch, string commitSha, CancellationToken ct);
+    /// <summary>Git LFS Batch API：为大于 100 MiB 的文件申请上传地址。</summary>
+    Task<LfsBatchResponse> LfsBatchUploadAsync(string token, string owner, string repo, IReadOnlyList<LfsObjectSpec> objects, CancellationToken ct);
+    /// <summary>把本地文件流式 PUT 到 LFS Batch 返回的上传地址。</summary>
+    Task LfsUploadObjectAsync(LfsUploadAction action, string filePath, Action<long>? onProgress, CancellationToken ct);
+    /// <summary>把仓库中的 Git blob 原样流式下载到目标流（支持最大 100 MiB 的普通文件，不占内存）。</summary>
+    Task DownloadBlobToFileAsync(string token, string owner, string repo, string blobSha, Stream destination, Action<long>? onProgress, CancellationToken ct);
+    /// <summary>Git LFS Batch API：为下载 LFS 对象申请下载地址。</summary>
+    Task<LfsBatchResponse> LfsBatchDownloadAsync(string token, string owner, string repo, IReadOnlyList<LfsObjectSpec> objects, CancellationToken ct);
+    /// <summary>把 LFS 对象流式下载到目标流。</summary>
+    Task LfsDownloadObjectAsync(LfsUploadAction action, Stream destination, Action<long>? onProgress, CancellationToken ct);
 }
 
 public sealed class GitTreeUploadEntry
@@ -166,14 +216,16 @@ public sealed class GitHubClient : IGitHubApi, IGitHubRepositoryApi, IGitHubAdmi
     private readonly string _apiBase;
     private readonly string _uploadBase;
     private readonly string _userAgent;
+    private readonly string _lfsBase;
     private readonly bool _ownedByFactory;
 
-    public GitHubClient(HttpClient http, string apiBase = "https://api.github.com", string? uploadBase = null, string userAgent = "GithubUP/" + AppPaths.Version)
+    public GitHubClient(HttpClient http, string apiBase = "https://api.github.com", string? uploadBase = null, string userAgent = "GithubUP/" + AppPaths.Version, string? lfsBase = null)
     {
         _http = http;
         _apiBase = apiBase.TrimEnd('/');
         _uploadBase = (uploadBase ?? "https://uploads.github.com").TrimEnd('/');
         _userAgent = userAgent;
+        _lfsBase = (lfsBase ?? Environment.GetEnvironmentVariable("GITHUBUP_LFS_BASE") ?? "https://github.com").TrimEnd('/');
         _ownedByFactory = false;
     }
 
@@ -215,6 +267,7 @@ public sealed class GitHubClient : IGitHubApi, IGitHubRepositoryApi, IGitHubAdmi
         _apiBase = apiBase;
         _uploadBase = uploadBase;
         _userAgent = userAgent;
+        _lfsBase = (Environment.GetEnvironmentVariable("GITHUBUP_LFS_BASE") ?? "https://github.com").TrimEnd('/');
         _ownedByFactory = ownsHttp;
     }
 
@@ -376,18 +429,57 @@ public sealed class GitHubClient : IGitHubApi, IGitHubRepositoryApi, IGitHubAdmi
 
     public async Task<string> CreateBlobAsync(string token, string owner, string repo, byte[] content, CancellationToken ct)
     {
-        var body = new Dictionary<string, object?>
+        return await UploadBlobContentAsync(token, owner, repo, new BlobUploadContent(content, null), ct).ConfigureAwait(false);
+    }
+
+    public async Task<string> CreateBlobFromFileAsync(string token, string owner, string repo, string filePath, Action<long>? onProgress, CancellationToken ct)
+    {
+        return await UploadBlobContentAsync(token, owner, repo, new BlobUploadContent(filePath, onProgress), ct).ConfigureAwait(false);
+    }
+
+    private async Task<string> UploadBlobContentAsync(string token, string owner, string repo, BlobUploadContent content, CancellationToken ct)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        // 大文件（最多 100 MiB，base64 后约 133 MiB）在较慢的上传带宽下需要更多时间；允许用户随时取消。
+        timeout.CancelAfter(TimeSpan.FromMinutes(30));
+        using var request = new HttpRequestMessage(HttpMethod.Post, $"{_apiBase}/repos/{E(owner)}/{E(repo)}/git/blobs") { Content = content };
+        AddHeaders(request, token);
+        HttpResponseMessage response;
+        try
         {
-            ["content"] = Convert.ToBase64String(content),
-            ["encoding"] = "base64",
-        };
-        using var doc = await SendJsonAsync(HttpMethod.Post, $"/repos/{E(owner)}/{E(repo)}/git/blobs", token, body, ct, HttpStatusCode.Created).ConfigureAwait(false);
-        if (doc.RootElement.TryGetProperty("sha", out var sha) && sha.GetString() is { Length: > 0 } value)
+            response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
-            return value;
+            throw new UploadException("network", "上传文件内容到 GitHub 超时（30 分钟），请检查网络或代理后重试；已上传的内容不会被提交。");
+        }
+        catch (HttpRequestException ex)
+        {
+            throw new UploadException("network", "上传文件内容到 GitHub 时网络中断：" + ex.Message + " 请检查网络或代理后重试。");
         }
 
-        throw new UploadException("api", "GitHub 没有返回 blob 的 SHA。");
+        using (response)
+        {
+            var text = await response.Content.ReadAsStringAsync(timeout.Token).ConfigureAwait(false);
+            if (response.StatusCode != HttpStatusCode.Created)
+            {
+                throw MapError(response.StatusCode, text, response.Headers, response.Content.Headers);
+            }
+
+            try
+            {
+                using var doc = JsonDocument.Parse(text);
+                if (doc.RootElement.TryGetProperty("sha", out var sha) && sha.GetString() is { Length: > 0 } value)
+                {
+                    return value;
+                }
+            }
+            catch (JsonException)
+            {
+            }
+
+            throw new UploadException("api", "GitHub 没有返回 blob 的 SHA。", text);
+        }
     }
 
     public async Task<string> CreateTreeAsync(string token, string owner, string repo, string baseTreeSha, IReadOnlyList<GitTreeUploadEntry> entries, CancellationToken ct)
@@ -434,6 +526,300 @@ public sealed class GitHubClient : IGitHubApi, IGitHubRepositoryApi, IGitHubAdmi
         var encoded = string.Join("/", branch.Split('/').Select(Uri.EscapeDataString));
         var body = new Dictionary<string, object?> { ["sha"] = commitSha, ["force"] = false };
         await SendJsonAllowAsync(new HttpMethod("PATCH"), $"/repos/{E(owner)}/{E(repo)}/git/refs/heads/{encoded}", token, body, ct, HttpStatusCode.OK).ConfigureAwait(false);
+    }
+
+    // ───────────── Git LFS（仓库页上传大于 100 MiB 的文件） ─────────────
+
+    public async Task<LfsBatchResponse> LfsBatchUploadAsync(string token, string owner, string repo, IReadOnlyList<LfsObjectSpec> objects, CancellationToken ct)
+    {
+        return await LfsBatchAsync(token, owner, repo, "upload", objects, ct).ConfigureAwait(false);
+    }
+
+    public async Task<LfsBatchResponse> LfsBatchDownloadAsync(string token, string owner, string repo, IReadOnlyList<LfsObjectSpec> objects, CancellationToken ct)
+    {
+        return await LfsBatchAsync(token, owner, repo, "download", objects, ct).ConfigureAwait(false);
+    }
+
+    private async Task<LfsBatchResponse> LfsBatchAsync(string token, string owner, string repo, string operation, IReadOnlyList<LfsObjectSpec> objects, CancellationToken ct)
+    {
+        var url = $"{_lfsBase}/{E(owner)}/{E(repo)}.git/info/lfs/objects/batch";
+        using var request = new HttpRequestMessage(HttpMethod.Post, url);
+        request.Headers.Authorization = new AuthenticationHeaderValue("Basic", Convert.ToBase64String(Encoding.UTF8.GetBytes("x-access-token:" + token)));
+        request.Headers.Accept.ParseAdd("application/vnd.git-lfs+json");
+        request.Headers.UserAgent.ParseAdd(_userAgent);
+        var payload = new Dictionary<string, object?>
+        {
+            ["operation"] = operation,
+            ["transfers"] = new[] { "basic" },
+            ["objects"] = objects.Select(o => new Dictionary<string, object?> { ["oid"] = o.Oid, ["size"] = o.Size }).ToList(),
+            ["hash_algo"] = "sha256",
+        };
+        request.Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/vnd.git-lfs+json");
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(TimeSpan.FromSeconds(90));
+        HttpResponseMessage response;
+        try
+        {
+            response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            throw new UploadException("network", "连接 GitHub LFS 服务超时，请检查网络或代理后重试。");
+        }
+        catch (HttpRequestException ex)
+        {
+            throw new UploadException("network", "无法连接 GitHub LFS 服务：" + ex.Message);
+        }
+
+        using (response)
+        {
+            var text = await response.Content.ReadAsStringAsync(timeout.Token).ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode)
+            {
+                throw MapLfsError(response.StatusCode, text);
+            }
+
+            try
+            {
+                return JsonSerializer.Deserialize<LfsBatchResponse>(text, JsonOpts) ?? new LfsBatchResponse();
+            }
+            catch (JsonException)
+            {
+                throw new UploadException("lfs_failed", "GitHub LFS 返回了无法解析的批量响应。", text);
+            }
+        }
+    }
+
+    public async Task LfsUploadObjectAsync(LfsUploadAction action, string filePath, Action<long>? onProgress, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(action.Href))
+        {
+            throw new UploadException("lfs_failed", "GitHub LFS 没有返回上传地址（actions.upload.href 为空）。");
+        }
+
+        var uri = Uri.TryCreate(action.Href, UriKind.Absolute, out var absolute) ? absolute : new Uri(new Uri(_lfsBase + "/"), action.Href.TrimStart('/'));
+        // 只允许 https 上传地址（除非是测试用的本机回环），避免把内容发到不可信位置。
+        if (uri.Scheme != Uri.UriSchemeHttps && !(uri.Scheme == Uri.UriSchemeHttp && uri.IsLoopback))
+        {
+            throw new UploadException("lfs_failed", "GitHub LFS 返回的上传地址不是 HTTPS：" + uri.Scheme);
+        }
+
+        using var content = new FileProgressContent(filePath, onProgress);
+        using var request = new HttpRequestMessage(HttpMethod.Put, uri) { Content = content };
+        request.Headers.UserAgent.ParseAdd(_userAgent);
+        var hasAuthorization = false;
+        foreach (var header in action.Header ?? new Dictionary<string, string>())
+        {
+            if (string.Equals(header.Key, "Authorization", StringComparison.OrdinalIgnoreCase))
+            {
+                hasAuthorization = true;
+            }
+
+            if (header.Key.StartsWith("Content-", StringComparison.OrdinalIgnoreCase))
+            {
+                content.Headers.Remove(header.Key);
+                content.Headers.TryAddWithoutValidation(header.Key, header.Value);
+            }
+            else
+            {
+                request.Headers.TryAddWithoutValidation(header.Key, header.Value);
+            }
+        }
+
+        if (!hasAuthorization)
+        {
+            throw new UploadException("lfs_failed", "GitHub LFS 返回的上传动作缺少 Authorization 头，无法安全上传。");
+        }
+
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(TimeSpan.FromMinutes(30));
+        HttpResponseMessage response;
+        try
+        {
+            response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            throw new UploadException("network", "上传 Git LFS 对象超时（30 分钟），请检查网络或代理后重试。");
+        }
+        catch (HttpRequestException ex)
+        {
+            throw new UploadException("network", "上传 Git LFS 对象时网络中断：" + ex.Message);
+        }
+
+        using (response)
+        {
+            if (!response.IsSuccessStatusCode)
+            {
+                var text = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+                throw MapLfsError(response.StatusCode, text);
+            }
+        }
+    }
+
+    public async Task DownloadBlobToFileAsync(string token, string owner, string repo, string blobSha, Stream destination, Action<long>? onProgress, CancellationToken ct)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        // 普通文件最大 100 MiB，但慢速网络中给足时间；调用方可以随时取消。
+        timeout.CancelAfter(TimeSpan.FromMinutes(60));
+        using var request = new HttpRequestMessage(HttpMethod.Get, $"{_apiBase}/repos/{E(owner)}/{E(repo)}/git/blobs/{Uri.EscapeDataString(blobSha)}");
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        request.Headers.Accept.ParseAdd("application/vnd.github.raw+json");
+        request.Headers.UserAgent.ParseAdd(_userAgent);
+        request.Headers.TryAddWithoutValidation("X-GitHub-Api-Version", "2022-11-28");
+        request.Headers.ExpectContinue = false;
+        HttpResponseMessage response;
+        try
+        {
+            response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            throw new UploadException("network", "下载仓库文件超时，请检查网络或代理后重试。");
+        }
+        catch (HttpRequestException ex)
+        {
+            throw new UploadException("network", "下载仓库文件时网络中断：" + ex.Message);
+        }
+
+        using (response)
+        {
+            if (!response.IsSuccessStatusCode)
+            {
+                var text = await response.Content.ReadAsStringAsync(timeout.Token).ConfigureAwait(false);
+                throw MapError(response.StatusCode, text, response.Headers, response.Content.Headers);
+            }
+
+            try
+            {
+                await using var source = await response.Content.ReadAsStreamAsync(timeout.Token).ConfigureAwait(false);
+                await CopyDownloadAsync(source, destination, onProgress, timeout.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                throw new UploadException("network", "下载仓库文件超时，请检查网络或代理后重试。");
+            }
+            catch (HttpRequestException ex)
+            {
+                throw new UploadException("network", "下载仓库文件时网络中断：" + ex.Message);
+            }
+        }
+    }
+
+    public async Task LfsDownloadObjectAsync(LfsUploadAction action, Stream destination, Action<long>? onProgress, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(action.Href))
+        {
+            throw new UploadException("lfs_failed", "Git LFS 没有返回下载地址（actions.download.href 为空）。");
+        }
+
+        var uri = Uri.TryCreate(action.Href, UriKind.Absolute, out var absolute) ? absolute : new Uri(new Uri(_lfsBase + "/"), action.Href.TrimStart('/'));
+        if (uri.Scheme != Uri.UriSchemeHttps && !(uri.Scheme == Uri.UriSchemeHttp && uri.IsLoopback))
+        {
+            throw new UploadException("lfs_failed", "GitHub LFS 返回的下载地址不是 HTTPS：" + uri.Scheme);
+        }
+
+        using var request = new HttpRequestMessage(HttpMethod.Get, uri);
+        request.Headers.UserAgent.ParseAdd(_userAgent);
+        var hasAuthorization = false;
+        foreach (var header in action.Header ?? new Dictionary<string, string>())
+        {
+            if (string.Equals(header.Key, "Authorization", StringComparison.OrdinalIgnoreCase))
+            {
+                hasAuthorization = true;
+            }
+
+            request.Headers.TryAddWithoutValidation(header.Key, header.Value);
+        }
+
+        if (!hasAuthorization)
+        {
+            throw new UploadException("lfs_failed", "GitHub LFS 返回的下载动作缺少 Authorization 头，无法安全下载。");
+        }
+
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        // LFS 对象最大 2GB，给足下载时间；可随时取消。
+        timeout.CancelAfter(TimeSpan.FromHours(2));
+        HttpResponseMessage response;
+        try
+        {
+            response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            throw new UploadException("network", "下载 Git LFS 对象超时，请检查网络或代理后重试。");
+        }
+        catch (HttpRequestException ex)
+        {
+            throw new UploadException("network", "下载 Git LFS 对象时网络中断：" + ex.Message);
+        }
+
+        using (response)
+        {
+            if (!response.IsSuccessStatusCode)
+            {
+                var text = await response.Content.ReadAsStringAsync(timeout.Token).ConfigureAwait(false);
+                throw MapLfsError(response.StatusCode, text);
+            }
+
+            try
+            {
+                await using var source = await response.Content.ReadAsStreamAsync(timeout.Token).ConfigureAwait(false);
+                await CopyDownloadAsync(source, destination, onProgress, timeout.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                throw new UploadException("network", "下载 Git LFS 对象超时，请检查网络或代理后重试。");
+            }
+            catch (HttpRequestException ex)
+            {
+                throw new UploadException("network", "下载 Git LFS 对象时网络中断：" + ex.Message);
+            }
+        }
+    }
+
+    private static async Task CopyDownloadAsync(Stream source, Stream destination, Action<long>? onProgress, CancellationToken ct)
+    {
+        var buffer = ArrayPool<byte>.Shared.Rent(81920);
+        try
+        {
+            long total = 0;
+            int read;
+            while ((read = await source.ReadAsync(buffer.AsMemory(0, 81920), ct).ConfigureAwait(false)) > 0)
+            {
+                await destination.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
+                total += read;
+                onProgress?.Invoke(total);
+            }
+
+            await destination.FlushAsync(ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
+    }
+
+    private static UploadException MapLfsError(HttpStatusCode status, string body)
+    {
+        var message = string.Empty;
+        try
+        {
+            using var doc = JsonDocument.Parse(body);
+            if (doc.RootElement.TryGetProperty("message", out var m)) message = m.GetString() ?? string.Empty;
+            else if (doc.RootElement.TryGetProperty("error", out var e)) message = e.GetString() ?? string.Empty;
+        }
+        catch (JsonException)
+        {
+        }
+
+        var raw = body.Length > 4000 ? body[..4000] : body;
+        if (status is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
+        {
+            return new UploadException("lfs_permission", $"Git LFS 拒绝了请求（HTTP {(int)status}）：{message} 可能是令牌缺少 Contents 写权限，或 GitHub LFS 存储/带宽配额不足。可以查看 GitHub 的 LFS 用量，或改用 Release 附件（单附件上限 2GB）。", raw);
+        }
+
+        return new UploadException("lfs_failed", $"Git LFS 返回错误（HTTP {(int)status}）：{message}", raw);
     }
 
     private static GitHubFileCommit ParseFileCommit(JsonDocument? doc, string action, string path)
@@ -746,6 +1132,119 @@ public sealed class GitHubClient : IGitHubApi, IGitHubRepositoryApi, IGitHubAdmi
     }
 
     private static string E(string segment) => Uri.EscapeDataString(segment);
+
+    /// <summary>
+    /// 流式生成 {"content":"&lt;base64&gt;","encoding":"base64"} 请求体：每次只读约 24 KiB 原始字节，
+    /// 边读边编码边写出，并带精确 Content-Length，适合最大 100 MiB 的文件。
+    /// </summary>
+    private sealed class BlobUploadContent : HttpContent
+    {
+        private const int PrefixLen = 12; // {"content":"
+        private const int SuffixLen = 22; // ","encoding":"base64"}
+        private static readonly byte[] PrefixBytes = Encoding.ASCII.GetBytes("{\"content\":\"");
+        private static readonly byte[] SuffixBytes = Encoding.ASCII.GetBytes("\",\"encoding\":\"base64\"}");
+        private readonly byte[]? _bytes;
+        private readonly string? _filePath;
+        private readonly long _rawLength;
+        private readonly Action<long>? _onProgress;
+
+        public BlobUploadContent(byte[] bytes, Action<long>? onProgress)
+        {
+            _bytes = bytes;
+            _rawLength = bytes.LongLength;
+            _onProgress = onProgress;
+            Headers.ContentType = new MediaTypeHeaderValue("application/json");
+            Headers.ContentLength = PrefixLen + 4 * ((_rawLength + 2) / 3) + SuffixLen;
+        }
+
+        public BlobUploadContent(string filePath, Action<long>? onProgress)
+        {
+            _filePath = filePath;
+            _rawLength = new FileInfo(filePath).Length;
+            _onProgress = onProgress;
+            Headers.ContentType = new MediaTypeHeaderValue("application/json");
+            Headers.ContentLength = PrefixLen + 4 * ((_rawLength + 2) / 3) + SuffixLen;
+        }
+
+        protected override async Task SerializeToStreamAsync(Stream stream, TransportContext? context)
+        {
+            await SerializeToStreamAsync(stream, context, CancellationToken.None).ConfigureAwait(false);
+        }
+
+        protected override async Task SerializeToStreamAsync(Stream stream, TransportContext? context, CancellationToken cancellationToken)
+        {
+            await stream.WriteAsync(PrefixBytes, cancellationToken).ConfigureAwait(false);
+            // 3 字节对齐：每次读取 24576 字节（3 的倍数），各分块 base64 直接拼接就是完整合法 base64。
+            const int chunk = 24576;
+            var buffer = ArrayPool<byte>.Shared.Rent(chunk);
+            try
+            {
+                long sentRaw = 0;
+                if (_bytes is not null)
+                {
+                    for (var offset = 0; offset < _bytes.Length; offset += chunk)
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        var count = Math.Min(chunk, _bytes.Length - offset);
+                        var b64 = Convert.ToBase64String(_bytes, offset, count);
+                        await stream.WriteAsync(Encoding.ASCII.GetBytes(b64), cancellationToken).ConfigureAwait(false);
+                        sentRaw += count;
+                        _onProgress?.Invoke(sentRaw);
+                    }
+                }
+                else
+                {
+                    await using var file = new FileStream(_filePath!, FileMode.Open, FileAccess.Read, FileShare.Read, chunk, useAsync: true);
+                    var readTotal = 0;
+                    while (true)
+                    {
+                        // 填满 3 的倍数个字节（最后一块除外），保证各块 base64 可拼接。
+                        var got = 0;
+                        while (got < chunk)
+                        {
+                            var n = await file.ReadAsync(buffer.AsMemory(got, chunk - got), cancellationToken).ConfigureAwait(false);
+                            if (n == 0)
+                            {
+                                break;
+                            }
+
+                            got += n;
+                        }
+
+                        if (got == 0)
+                        {
+                            break;
+                        }
+
+                        var b64 = Convert.ToBase64String(buffer, 0, got);
+                        await stream.WriteAsync(Encoding.ASCII.GetBytes(b64), cancellationToken).ConfigureAwait(false);
+                        readTotal += got;
+                        sentRaw += got;
+                        _onProgress?.Invoke(sentRaw);
+                        if (got < chunk)
+                        {
+                            break;
+                        }
+                    }
+
+                    _ = readTotal;
+                }
+
+                await stream.WriteAsync(SuffixBytes, cancellationToken).ConfigureAwait(false);
+                _onProgress?.Invoke(_rawLength);
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(buffer);
+            }
+        }
+
+        protected override bool TryComputeLength(out long length)
+        {
+            length = Headers.ContentLength ?? 0;
+            return true;
+        }
+    }
 
     private sealed class FileProgressContent : HttpContent
     {

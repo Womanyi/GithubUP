@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Headers;
 using System.Text;
+using System.Text.Json;
 using GithubUP.Core;
 
 namespace GithubUP.Tests;
@@ -15,12 +16,19 @@ internal static class UnitTests
         add("规划器：文件与文件夹混合、中文路径、空目录 .gitkeep、忽略计数", PlannerMixed);
         add("规划器：重名冲突不覆盖", PlannerConflicts);
         add("规划器：超过大小上限、只有被忽略的内容、敏感文件名", PlannerLimits);
+        add("上传上限边界：恰好 100 MiB 允许，超出 1 字节拒绝", PlannerBoundary);
         add("规划器：Release 模式文件夹成为单个 zip 资产", PlannerRelease);
         add("规划器：禁止选择本程序数据目录，嵌套时自动排除", PlannerDataDir);
         add("DPAPI 与账号：加密落盘、只暴露后四位、默认账号切换", AccountsVault);
         add("设置与历史：默认公开、历史最多 20 条", SettingsAndHistory);
         add("GitHub API：404、公开/私人创建、401/403/422 映射", GitHubApiErrorsAndCreate);
         add("GitHub API：Release 上传带真实 Content-Length 与进度", GitHubReleaseUpload);
+        add("GitHub API：流式 base64 blob 上传（分块对齐、精确 Content-Length、进度与内容一致）", GitHubBlobStreaming);
+        add("规划器：超过阈值进入 Git LFS、超过 2GB 拒绝、关闭 LFS 时拒绝", PlannerLfs);
+        add("规划器：Release 非合并传输逐个文件成为附件、忽略与重名冲突", PlannerReleaseNonMerged);
+        add("GitHub API：Git LFS Batch 请求与上传对象（认证、头、进度、权限错误映射）", GitHubLfsClient);
+        add("分卷服务：超过阈值生成仅存储 7z 分卷（Method=Copy、每卷上限、连续命名、可还原）", SplitArchiveStoreOnly);
+        add("GitHub API：下载仓库文件（raw blob）与 Git LFS 下载对象", GitHubDownloadClient);
     }
 
     private static Task RedactorRedacts()
@@ -227,6 +235,34 @@ internal static class UnitTests
         return Task.CompletedTask;
     }
 
+    private static Task PlannerBoundary()
+    {
+        var root = NewDir("planner-boundary");
+        var exact = Path.Combine(root, "恰好100MiB.bin");
+        using (var fs = new FileStream(exact, FileMode.Create, FileAccess.Write))
+        {
+            fs.SetLength(UploadPlanner.DefaultMaxFileBytes);
+        }
+
+        Check.Equal(104857600L, UploadPlanner.DefaultMaxFileBytes, "100 MiB = 104,857,600 字节");
+        var planner = new UploadPlanner(new IgnoreMatcher(string.Empty));
+        var okPlan = planner.Plan(new TaskRequest { Mode = UploadMode.Quick, Paths = new List<string> { exact } });
+        Check.Equal(0, okPlan.Errors.Count, "恰好 100 MiB 的文件应允许：" + string.Join("；", okPlan.Errors));
+        Check.Equal(0, okPlan.TooLargeFiles.Count, "恰好 100 MiB 不进入超限列表");
+        var overFile = Path.Combine(root, "超出1字节.bin");
+        using (var fs = new FileStream(overFile, FileMode.Create, FileAccess.Write))
+        {
+            fs.SetLength(UploadPlanner.DefaultMaxFileBytes + 1);
+        }
+
+        var badPlan = planner.Plan(new TaskRequest { Mode = UploadMode.Quick, Paths = new List<string> { overFile } });
+        Check.Equal(1, badPlan.TooLargeFiles.Count, "超出 1 字节应被拒绝");
+        Check.True(badPlan.Errors.Any(e => e.Contains("104,857,600") && e.Contains("Release")), "超限提示写明字节边界与 Release 备选");
+        var releasePlan = planner.Plan(new TaskRequest { Mode = UploadMode.Release, Paths = new List<string> { exact } });
+        Check.Equal(0, releasePlan.Errors.Count, "Release 附件模式不受普通 Git 100 MiB 限制（单附件 2GB 上限）");
+        return Task.CompletedTask;
+    }
+
     private static Task PlannerDataDir()
     {
         var root = NewDir("planner-data");
@@ -387,5 +423,315 @@ internal static class UnitTests
         Check.True(progress.Count >= 1, "进度回调触发");
         Check.True(progress.SequenceEqual(progress.OrderBy(x => x)), "进度单调不减");
         Check.Equal(20000L, progress[^1], "进度到达文件末尾");
+    }
+
+    private static async Task GitHubBlobStreaming()
+    {
+        var dir = Path.Combine(Program.TempRoot, "unit", "blob-stream");
+        Directory.CreateDirectory(dir);
+        var file = Path.Combine(dir, "大文件.bin");
+        var payload = new byte[300_000 + 17];
+        new Random(11).NextBytes(payload);
+        await File.WriteAllBytesAsync(file, payload);
+        var handler = new FakeHttpHandler();
+        handler.Responder = (_, _) => FakeHttpHandler.Json(HttpStatusCode.Created, "{\"sha\":\"bigblobsha\"}");
+        using var http = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
+        var client = new GitHubClient(http, "https://api.github.com", "https://uploads.github.com", "GithubUP.Tests/0.4.0");
+        var progress = new List<long>();
+        var sha = await client.CreateBlobFromFileAsync("t", "tester", "demo", file, p => progress.Add(p), CancellationToken.None);
+        Check.Equal("bigblobsha", sha, "流式上传返回 blob SHA");
+        var req = handler.Requests.Single();
+        Check.Equal("POST", req.Method, "POST");
+        Check.Equal("https://api.github.com/repos/tester/demo/git/blobs", req.Url, "blob 接口地址");
+        Check.Equal("Bearer t", req.Auth, "Bearer 认证头");
+        var expectedLength = 12L + 4 * ((payload.LongLength + 2) / 3) + 22;
+        Check.Equal(expectedLength, req.ContentLength, "精确 Content-Length 等于 base64 JSON 的字节数");
+        var body = req.Body ?? string.Empty;
+        Check.True(body.StartsWith("{\"content\":\"", StringComparison.Ordinal), "JSON 前缀");
+        Check.True(body.EndsWith("\",\"encoding\":\"base64\"}", StringComparison.Ordinal), "JSON 后缀");
+        using (var doc = JsonDocument.Parse(body))
+        {
+            Check.Equal("base64", doc.RootElement.GetProperty("encoding").GetString(), "base64 编码声明");
+            Check.Equal(Convert.ToBase64String(payload), doc.RootElement.GetProperty("content").GetString(), "分块 base64 拼接后与整个文件逐字节一致（非 3 倍数长度）");
+        }
+
+        Check.True(progress.Count > 10, "大文件分块多次报告进度");
+        Check.Equal((long)payload.Length, progress[^1], "进度最终到达文件字节数");
+
+        var small = Encoding.UTF8.GetBytes("你好 blob：字节数组重载");
+        handler.Responder = (_, _) => FakeHttpHandler.Json(HttpStatusCode.Created, "{\"sha\":\"smallsha\"}");
+        var smallSha = await client.CreateBlobAsync("t", "tester", "demo", small, CancellationToken.None);
+        Check.Equal("smallsha", smallSha, "字节数组重载返回 SHA");
+        using (var smallDoc = JsonDocument.Parse(handler.Requests[^1].Body ?? "{}"))
+        {
+            Check.Equal(Convert.ToBase64String(small), smallDoc.RootElement.GetProperty("content").GetString(), "字节数组重载 base64 正确（含中文 UTF-8）");
+        }
+    }
+
+    private static Task PlannerLfs()
+    {
+        var root = NewDir("planner-lfs");
+        var small = Path.Combine(root, "小文件.bin");
+        Program.WriteUtf8(small, "12345");
+        var exact = Path.Combine(root, "恰好等于阈值.bin");
+        Program.WriteUtf8(exact, new string('e', 10));
+        var big = Path.Combine(root, "超过阈值.bin");
+        Program.WriteUtf8(big, new string('b', 50));
+        var huge = Path.Combine(root, "超过LFS上限.bin");
+        Program.WriteUtf8(huge, new string('h', 150));
+
+        var enabled = new UploadPlanner(new IgnoreMatcher(string.Empty), maxFileBytes: 10, maxLfsFileBytes: 100);
+        var plan = enabled.Plan(new TaskRequest { Mode = UploadMode.Quick, Paths = new List<string> { small, exact, big, huge } });
+        Check.True(plan.LargeFilesForLfs.SequenceEqual(new[] { "超过阈值.bin" }), "仅超过阈值且在 LFS 上限内的文件进入 LFS：" + string.Join(",", plan.LargeFilesForLfs));
+        Check.True(plan.TooLargeFiles.SequenceEqual(new[] { "超过LFS上限.bin" }), "超过 LFS 上限的文件被拒绝");
+        Check.True(!plan.LargeFilesForLfs.Contains("恰好等于阈值.bin"), "恰好等于阈值不走 LFS");
+        Check.True(plan.Errors.Any(e => e.Contains("超过 2GB") && e.Contains("超过LFS上限.bin")), "超限提示写明 2GB 与文件名");
+        Check.True(!plan.Errors.Any(e => e.Contains("超过阈值.bin")), "LFS 文件本身不产生错误");
+
+        var disabled = new UploadPlanner(new IgnoreMatcher(string.Empty), maxFileBytes: 10, maxLfsFileBytes: 0);
+        var off = disabled.Plan(new TaskRequest { Mode = UploadMode.Quick, Paths = new List<string> { big, huge } });
+        Check.Equal(0, off.LargeFilesForLfs.Count, "关闭 LFS 时不进入 LFS 列表");
+        Check.True(off.TooLargeFiles.Contains("超过阈值.bin") && off.TooLargeFiles.Contains("超过LFS上限.bin"), "关闭 LFS 时超过阈值即拒绝");
+        Check.True(off.Errors.Any(e => e.Contains("104,857,600") && e.Contains("Git LFS") && e.Contains("Release")), "关闭 LFS 提示可开启 LFS 或改用 Release");
+        return Task.CompletedTask;
+    }
+
+    private static Task PlannerReleaseNonMerged()
+    {
+        var root = NewDir("planner-release-nonmerge");
+        var folder = Path.Combine(root, "发布包");
+        Program.WriteUtf8(Path.Combine(folder, "主程序.exe"), "MZ");
+        Program.WriteUtf8(Path.Combine(folder, "文档", "readme.txt"), "hi");
+        Program.WriteUtf8(Path.Combine(folder, "文档", "深层", "嵌套.txt"), "deep");
+        Program.WriteUtf8(Path.Combine(folder, "bin", "debug.pdb"), "ignored");
+        var exe = Path.Combine(root, "独立文件.7z");
+        Program.WriteUtf8(exe, "7z");
+        var request = new TaskRequest { Mode = UploadMode.Release, Paths = new List<string> { folder, exe }, MergeReleaseFolders = false };
+        var plan = new UploadPlanner(new IgnoreMatcher(string.Empty)).Plan(request);
+        Check.Equal(0, plan.Errors.Count + plan.Conflicts.Count, "非合并计划有效：" + string.Join("；", plan.Errors.Concat(plan.Conflicts)));
+        Check.Equal(4, plan.Assets.Count, "文件夹内 3 个文件各自成为附件 + 1 个散文件");
+        Check.True(plan.Assets.All(a => !a.IsFolder), "非合并时所有附件都不是文件夹打包资产");
+        Check.True(plan.Assets.All(a => a.Files.Count == 1), "每个附件只对应一个原始文件");
+        var names = plan.Assets.Select(a => a.AssetName).ToList();
+        Check.True(names.Contains("发布包__主程序.exe"), "顶层文件附件名：文件夹__文件名");
+        Check.True(names.Contains("发布包__文档__readme.txt"), "嵌套文件附件名用 __ 表示目录层级");
+        Check.True(names.Contains("发布包__文档__深层__嵌套.txt"), "多层嵌套附件名");
+        Check.True(names.Contains("独立文件.7z"), "散文件保持原名");
+        Check.True(!names.Any(n => n.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)), "非合并时不生成 zip 附件");
+        Check.Equal(1, plan.IgnoredCount, "沿用忽略规则（bin/ 被忽略）");
+        var docAsset = plan.Assets.Single(a => a.AssetName == "发布包__文档__readme.txt");
+        Check.Equal("发布包/文档/readme.txt", docAsset.SourcePath.Replace('\\', '/').Replace(root.Replace('\\', '/') + "/", ""), "附件指向真实源文件");
+        Check.Equal(2L, docAsset.Size, "单文件附件大小取原文件大小");
+
+        var defaultPlan = new UploadPlanner(new IgnoreMatcher(string.Empty)).Plan(new TaskRequest { Mode = UploadMode.Release, Paths = new List<string> { folder, exe } });
+        Check.True(defaultPlan.Assets.Any(a => a.AssetName == "发布包.zip" && a.IsFolder), "省略 MergeReleaseFolders 时仍生成 zip 资产");
+
+        var clash = Path.Combine(root, "重名");
+        Program.WriteUtf8(Path.Combine(clash, "a__b.txt"), "1");
+        Program.WriteUtf8(Path.Combine(clash, "a", "b.txt"), "2");
+        var clashPlan = new UploadPlanner(new IgnoreMatcher(string.Empty)).Plan(new TaskRequest { Mode = UploadMode.Release, Paths = new List<string> { clash }, MergeReleaseFolders = false });
+        Check.True(clashPlan.Conflicts.Any(c => c.Contains("重名__a__b.txt") && c.Contains("非合并")), "非合并附件名冲突被列出");
+
+        var emptyOnly = Path.Combine(root, "只有空目录");
+        Directory.CreateDirectory(Path.Combine(emptyOnly, "内部"));
+        var emptyPlan = new UploadPlanner(new IgnoreMatcher(string.Empty)).Plan(new TaskRequest { Mode = UploadMode.Release, Paths = new List<string> { emptyOnly }, MergeReleaseFolders = false });
+        Check.True(emptyPlan.Errors.Any(e => e.Contains("没有可上传的文件")), "非合并时空文件夹没有可上传内容");
+        return Task.CompletedTask;
+    }
+
+    private static Task GitHubLfsClient()
+    {
+        return GitHubLfsClientCore();
+    }
+
+    private static async Task GitHubLfsClientCore()
+    {
+        var dir = Path.Combine(Program.TempRoot, "unit", "lfs");
+        Directory.CreateDirectory(dir);
+        var file = Path.Combine(dir, "大对象.bin");
+        var payload = Encoding.ASCII.GetBytes("lfs-object-payload-123");
+        await File.WriteAllBytesAsync(file, payload);
+        var handler = new FakeHttpHandler();
+        var batchHits = 0;
+        var putHits = 0;
+        handler.Responder = (req, _) =>
+        {
+            var path = req.RequestUri!.AbsolutePath;
+            if (req.Method.Method == "POST" && path == "/tester/demo.git/info/lfs/objects/batch")
+            {
+                batchHits++;
+                return FakeHttpHandler.Json(HttpStatusCode.OK, "{\"transfer\":\"basic\",\"objects\":[{\"oid\":\"abc123\",\"size\":11,\"actions\":{\"upload\":{\"href\":\"https://lfs.example.test/up/abc123\",\"header\":{\"Authorization\":\"RemoteAuth lfs-token\",\"Content-Type\":\"application/octet-stream\",\"X-Extra\":\"yes\"}}}},{\"oid\":\"def456\",\"size\":22}]}");
+            }
+
+            if (req.Method.Method == "PUT" && req.RequestUri.Host == "lfs.example.test") { putHits++; return new HttpResponseMessage(HttpStatusCode.OK); }
+            return FakeHttpHandler.Json(HttpStatusCode.NotFound, "{\"message\":\"Not Found\"}");
+        };
+        using var http = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
+        var client = new GitHubClient(http, "https://api.github.com", "https://uploads.github.com", "GithubUP.Tests/0.4.0", "https://github.com");
+        var token = "ghp_LfsUnitToken1234567890abcdefghij";
+        var batch = await client.LfsBatchUploadAsync(token, "tester", "demo", new[] { new LfsObjectSpec { Oid = "abc123", Size = 11 }, new LfsObjectSpec { Oid = "def456", Size = 22 } }, CancellationToken.None);
+        Check.Equal("basic", batch.Transfer, "解析 transfer");
+        Check.Equal(2, batch.Objects.Count, "解析全部对象");
+        var batchReq = handler.Requests[0];
+        Check.Equal("POST", batchReq.Method, "batch 使用 POST");
+        Check.Equal("https://github.com/tester/demo.git/info/lfs/objects/batch", batchReq.Url, "LFS batch 地址");
+        Check.Equal("Basic " + Convert.ToBase64String(Encoding.UTF8.GetBytes("x-access-token:" + token)), batchReq.Auth, "LFS Basic 认证");
+        using (var body = JsonDocument.Parse(batchReq.Body ?? "{}"))
+        {
+            Check.Equal("upload", body.RootElement.GetProperty("operation").GetString(), "operation=upload");
+            Check.Equal("sha256", body.RootElement.GetProperty("hash_algo").GetString(), "hash_algo=sha256");
+            Check.Equal("basic", body.RootElement.GetProperty("transfers")[0].GetString(), "transfers=[basic]");
+            Check.Equal("abc123", body.RootElement.GetProperty("objects")[0].GetProperty("oid").GetString(), "第一个对象 oid");
+            Check.Equal(22L, body.RootElement.GetProperty("objects")[1].GetProperty("size").GetInt64(), "第二个对象 size");
+        }
+
+        var action = batch.Objects[0].Actions!.Upload!;
+        Check.Equal("https://lfs.example.test/up/abc123", action.Href, "解析上传地址");
+        var progress = new List<long>();
+        await client.LfsUploadObjectAsync(action, file, p => progress.Add(p), CancellationToken.None);
+        var putReq = handler.Requests[1];
+        Check.Equal("PUT", putReq.Method, "LFS 上传使用 PUT");
+        Check.Equal("https://lfs.example.test/up/abc123", putReq.Url, "上传到 batch 返回的地址");
+        Check.Equal("RemoteAuth lfs-token", putReq.Auth, "合并 LFS 动作返回的 Authorization 头");
+        Check.Equal((long)payload.Length, putReq.ContentLength, "LFS 对象 Content-Length 等于文件大小");
+        Check.Equal(Encoding.ASCII.GetString(payload), putReq.Body ?? string.Empty, "LFS 对象内容一致");
+        Check.True(progress.Count >= 1 && progress[^1] == payload.Length, "LFS 上传报告进度到末尾");
+        Check.Equal(2, handler.Requests.Count, "两次请求：batch 与对象上传");
+
+        // 缺少 Authorization 头时拒绝上传，不发任何 PUT。
+        var before = handler.Requests.Count;
+        var noAuthAction = new LfsUploadAction { Href = "https://lfs.example.test/up/noauth", Header = new Dictionary<string, string> { ["Content-Type"] = "application/octet-stream" } };
+        await Check.ThrowsAsync(() => client.LfsUploadObjectAsync(noAuthAction, file, null, CancellationToken.None), "lfs_failed", "缺少 Authorization 头的上传动作被拒绝");
+        Check.Equal(before, handler.Requests.Count, "缺少认证头时没有发出请求");
+        var badScheme = new LfsUploadAction { Href = "http://insecure.example.test/up/x", Header = new Dictionary<string, string> { ["Authorization"] = "RemoteAuth x" } };
+        await Check.ThrowsAsync(() => client.LfsUploadObjectAsync(badScheme, file, null, CancellationToken.None), "lfs_failed", "非 HTTPS 上传地址被拒绝");
+        Check.Equal(before, handler.Requests.Count, "拒绝不安全地址时没有发出请求");
+
+        // 403/401 映射为 lfs_permission（额度或权限），422 映射为 lfs_failed。
+        handler.Responder = (_, _) => FakeHttpHandler.Json(HttpStatusCode.Forbidden, "{\"message\":\"Insufficient LFS quota\"}");
+        var denied = await Check.ThrowsAsync(() => client.LfsBatchUploadAsync(token, "tester", "demo", new[] { new LfsObjectSpec { Oid = "x", Size = 1 } }, CancellationToken.None), "lfs_permission", "403 映射为 lfs_permission");
+        Check.Contains("配额", denied.Message, "权限错误提示提到 LFS 配额");
+        handler.Responder = (_, _) => FakeHttpHandler.Json(HttpStatusCode.Unauthorized, "{\"message\":\"Bad credentials\"}");
+        await Check.ThrowsAsync(() => client.LfsBatchUploadAsync(token, "tester", "demo", new[] { new LfsObjectSpec { Oid = "x", Size = 1 } }, CancellationToken.None), "lfs_permission", "401 映射为 lfs_permission");
+        handler.Responder = (_, _) => FakeHttpHandler.Json(HttpStatusCode.UnprocessableEntity, "{\"message\":\"bad oid\"}");
+        await Check.ThrowsAsync(() => client.LfsBatchUploadAsync(token, "tester", "demo", new[] { new LfsObjectSpec { Oid = "x", Size = 1 } }, CancellationToken.None), "lfs_failed", "422 映射为 lfs_failed");
+
+        // 对象的 error 字段被反序列化，交由上层报错。
+        handler.Responder = (_, _) => FakeHttpHandler.Json(HttpStatusCode.OK, "{\"transfer\":\"basic\",\"objects\":[{\"oid\":\"q\",\"size\":9,\"error\":{\"code\":404,\"message\":\"object missing\"}}]}");
+        var withError = await client.LfsBatchUploadAsync(token, "tester", "demo", new[] { new LfsObjectSpec { Oid = "q", Size = 9 } }, CancellationToken.None);
+        Check.True(withError.Objects.Single().Error is { Code: 404, Message: "object missing" }, "解析对象级 error");
+        Check.True(withError.Objects.Single().Actions is null, "对象级 error 时没有上传动作");
+        Check.Equal(1, batchHits, "首次 batch 命中一次");
+        Check.Equal(1, putHits, "首次对象上传命中一次");
+    }
+
+    private static async Task SplitArchiveStoreOnly()
+    {
+        Check.Equal(2000L * 1024 * 1024, SplitArchiveService.ParseVolumeBytes("2000m"), "2000m = 2000 × 1024 × 1024 字节");
+        Check.Equal(150L * 1024, SplitArchiveService.ParseVolumeBytes("150k"), "k 后缀按 1024");
+        var root = NewDir("split-store-only");
+        var sourceDir = Path.Combine(root, "源");
+        Directory.CreateDirectory(sourceDir);
+        var payload = new byte[400_000 + 123];
+        new Random(21).NextBytes(payload);
+        var source = Path.Combine(sourceDir, "演示 文件.bin");
+        await File.WriteAllBytesAsync(source, payload);
+        var outDir = Path.Combine(root, "分卷输出");
+        var progress = new List<long>();
+        var result = await SplitArchiveService.SplitAsync(source, outDir, "演示 文件.bin", "150k", null, null, p => progress.Add(p), CancellationToken.None);
+        var expectedVolumes = (int)Math.Ceiling(payload.Length / (150.0 * 1024));
+        Check.Equal(expectedVolumes, result.Volumes.Count, "按每卷 150KiB 分卷得到的卷数");
+        Check.True(result.Volumes.Count >= 3, "大文件被拆成多卷");
+        Check.Equal(payload.LongLength, result.SourceSize, "记录原始大小");
+        for (var i = 0; i < result.Volumes.Count; i++)
+        {
+            var volume = result.Volumes[i];
+            Check.Equal($"演示 文件.bin.7z.{i + 1:D3}", volume.AssetName, "分卷连续命名为 .7z.001、.7z.002…");
+            Check.Equal(volume.AssetName, Path.GetFileName(volume.FilePath), "分卷文件名与附件名一致");
+            Check.True(volume.Size > 0 && volume.Size <= 150L * 1024, "每卷不超过设定上限：" + volume.Size);
+            Check.Equal(new FileInfo(volume.FilePath).Length, volume.Size, "分卷大小与磁盘文件一致");
+        }
+
+        Check.True(progress.Count >= 1 && progress[^1] == payload.Length, "分卷进度最终到达原始文件大小");
+        var listing = await Program.RunSevenZipAsync(root, "l", "-slt", result.Volumes[0].FilePath);
+        Check.Equal(0, listing.ExitCode, "7z l 可读取分卷：" + listing.StdErr);
+        Check.Contains("Method = Copy", listing.StdOut, "分卷使用仅存储（Copy）方式，没有压缩算法改写数据");
+        Check.Contains($"Packed Size = {payload.Length}", listing.StdOut, "打包大小与原始大小一致（仅存储）");
+
+        var extractDir = Path.Combine(root, "解压还原");
+        Directory.CreateDirectory(extractDir);
+        var extract = await Program.RunSevenZipAsync(extractDir, "x", "-y", "-bso0", "-bsp0", "-o" + extractDir, result.Volumes[0].FilePath);
+        Check.Equal(0, extract.ExitCode, "7z 可从第一卷解压还原：" + extract.StdErr);
+        var restored = Path.Combine(extractDir, "演示 文件.bin");
+        Check.True(File.Exists(restored), "解压得到原始文件名：" + restored);
+        Check.True((await File.ReadAllBytesAsync(restored)).SequenceEqual(payload), "解压还原内容逐字节一致");
+    }
+
+    private static async Task GitHubDownloadClient()
+    {
+        var payload = new byte[100_000 + 7];
+        new Random(31).NextBytes(payload);
+        var lfsPayload = new byte[50_000 + 3];
+        new Random(37).NextBytes(lfsPayload);
+        var handler = new FakeHttpHandler();
+        var rawAccept = false;
+        var downloadOperation = false;
+        handler.Responder = (req, body) =>
+        {
+            var path = req.RequestUri!.AbsolutePath;
+            if (req.Method.Method == "GET" && path == "/repos/tester/demo/git/blobs/blobsha123")
+            {
+                rawAccept = req.Headers.Accept.Any(a => string.Equals(a.MediaType, "application/vnd.github.raw+json", StringComparison.Ordinal));
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(payload) };
+            }
+
+            if (req.Method.Method == "POST" && path == "/tester/demo.git/info/lfs/objects/batch")
+            {
+                using var doc = JsonDocument.Parse(body ?? "{}");
+                downloadOperation = doc.RootElement.GetProperty("operation").GetString() == "download";
+                return FakeHttpHandler.Json(HttpStatusCode.OK, "{\"transfer\":\"basic\",\"objects\":[{\"oid\":\"oid123\",\"size\":50003,\"actions\":{\"download\":{\"href\":\"https://lfs.example.test/dl/oid123\",\"header\":{\"Authorization\":\"RemoteAuth dl-token\"}}}}]}");
+            }
+
+            if (req.Method.Method == "GET" && req.RequestUri.Host == "lfs.example.test")
+            {
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(lfsPayload) };
+            }
+
+            return FakeHttpHandler.Json(HttpStatusCode.NotFound, "{\"message\":\"Not Found\"}");
+        };
+        using var http = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
+        var client = new GitHubClient(http, "https://api.github.com", "https://uploads.github.com", "GithubUP.Tests/0.4.0", "https://github.com");
+
+        using var blobOut = new MemoryStream();
+        var blobProgress = new List<long>();
+        await client.DownloadBlobToFileAsync("tok", "tester", "demo", "blobsha123", blobOut, p => blobProgress.Add(p), CancellationToken.None);
+        Check.True(rawAccept, "请求 Accept 为 application/vnd.github.raw+json");
+        Check.Equal("Bearer tok", handler.Requests[0].Auth, "下载 blob 使用 Bearer 认证");
+        Check.Equal("GET", handler.Requests[0].Method, "下载 blob 使用 GET");
+        Check.True(blobOut.ToArray().SequenceEqual(payload), "下载的 blob 内容逐字节一致");
+        Check.True(blobProgress.Count >= 1 && blobProgress[^1] == payload.Length, "blob 下载进度到达文件末尾");
+
+        var batch = await client.LfsBatchDownloadAsync("tok", "tester", "demo", new[] { new LfsObjectSpec { Oid = "oid123", Size = lfsPayload.Length } }, CancellationToken.None);
+        Check.True(downloadOperation, "LFS batch 请求 operation=download");
+        var action = batch.Objects.Single().Actions!.Download!;
+        Check.Equal("https://lfs.example.test/dl/oid123", action.Href, "解析下载动作地址");
+        using var lfsOut = new MemoryStream();
+        var lfsProgress = new List<long>();
+        await client.LfsDownloadObjectAsync(action, lfsOut, p => lfsProgress.Add(p), CancellationToken.None);
+        Check.True(lfsOut.ToArray().SequenceEqual(lfsPayload), "LFS 下载对象内容逐字节一致");
+        Check.True(lfsProgress.Count >= 1 && lfsProgress[^1] == lfsPayload.Length, "LFS 下载进度到达对象末尾");
+        var lfsReq = handler.Requests[^1];
+        Check.Equal("GET", lfsReq.Method, "LFS 下载使用 GET");
+        Check.Equal("RemoteAuth dl-token", lfsReq.Auth, "合并下载动作返回的 Authorization 头");
+
+        var before = handler.Requests.Count;
+        var noAuth = new LfsUploadAction { Href = "https://lfs.example.test/dl/noauth", Header = new Dictionary<string, string>() };
+        await Check.ThrowsAsync(() => client.LfsDownloadObjectAsync(noAuth, lfsOut, null, CancellationToken.None), "lfs_failed", "缺少 Authorization 头的下载动作被拒绝");
+        var badScheme = new LfsUploadAction { Href = "http://insecure.example.test/dl/x", Header = new Dictionary<string, string> { ["Authorization"] = "RemoteAuth x" } };
+        await Check.ThrowsAsync(() => client.LfsDownloadObjectAsync(badScheme, lfsOut, null, CancellationToken.None), "lfs_failed", "非 HTTPS 下载地址被拒绝");
+        Check.Equal(before, handler.Requests.Count, "被拒绝的下载动作没有发出请求");
+
+        handler.Responder = (_, _) => FakeHttpHandler.Json(HttpStatusCode.NotFound, "{\"message\":\"Not Found\"}");
+        await Check.ThrowsAsync(() => client.DownloadBlobToFileAsync("tok", "tester", "demo", "missing", new MemoryStream(), null, CancellationToken.None), "not_found", "blob 404 映射为 not_found");
     }
 }

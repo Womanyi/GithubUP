@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using GithubUP.Core;
@@ -13,6 +14,8 @@ internal static class RepositoryTests
         add("仓库访问：分支/目录树/中文与二进制及超大文件只读规则", RepositoryBrowse);
         add("仓库编辑：新建/更新(SHA 保护)/删除都生成提交，路径与大小上限校验", RepositoryEdit);
         add("仓库上传：本地文件与文件夹一次提交、空目录标记、覆盖、敏感拒绝与分支冲突", RepositoryUpload);
+        add("仓库上传（Git LFS）：超过阈值走 LFS 对象与指针、.gitattributes 追加与去重、关闭 LFS 拒绝", RepositoryUploadLfs);
+        add("仓库下载：单文件原样保存、Git LFS 对象还原、文件夹递归落盘不打包、覆盖保留与路径安全", RepositoryDownload);
         add("仓库管理：修改仓库设置与删除仓库，权限错误透传", RepoAdminSettings);
         add("分支管理：创建、删除与默认分支保护", BranchAdmin);
         add("Release 管理：列出、创建、修改、删除附件与 Release", ReleaseAdmin);
@@ -215,6 +218,7 @@ internal static class RepositoryTests
         Check.Equal("womanyi2023@outlook.com", api.Commits[^1].AuthorEmail, "上传提交作者邮箱");
         Check.True(progress.Count >= 2 && progress[^1].Percent == 100, "进度回调到达 100%");
         Check.Equal(commitsBefore + 1, api.Commits.Count, "全部文件与空目录标记合并在一个提交里");
+        Check.True(api.Calls.Contains("CreateBlobFromFile"), "普通文件走流式 CreateBlobFromFile（不整文件读入内存）");
 
         var updated = await repo.OpenAsync(null, "tester", "demo", null);
         Check.True(updated.HeadCommitSha != session.HeadCommitSha, "分支头已前进");
@@ -234,6 +238,198 @@ internal static class RepositoryTests
         Check.True(after.Files.Any(f => f.Path == "external.txt"), "外部提交的文件仍在");
         Check.True(!after.Files.Any(f => f.Path == "新文件.txt"), "冲突时没有写入本次上传的文件");
         await Check.ThrowsAsync(() => { repo.PreviewUpload(after, "../escape", new List<string> { Path.Combine(local, "新文件.txt") }); return Task.CompletedTask; }, "invalid_path", "非法目标目录被拒绝");
+    }
+
+    private static async Task RepositoryUploadLfs()
+    {
+        var (api, _, _, accounts, settings) = Setup("upload-lfs");
+        var lfsRepo = new RepositoryService(accounts, settings, _ => api, maxInlineFileBytes: 10);
+        var local = Path.Combine(Path.GetDirectoryName(AppPaths.DataDir)!, "本地LFS资料");
+        Program.DeleteDirHard(local);
+        Directory.CreateDirectory(local);
+        var bigBytes = Enumerable.Repeat((byte)'A', 200).ToArray();
+        var spaceBytes = Enumerable.Repeat((byte)'B', 100).ToArray();
+        Program.WriteUtf8(Path.Combine(local, "大文件.bin"), Encoding.ASCII.GetString(bigBytes));
+        Program.WriteUtf8(Path.Combine(local, "带空格 目录", "大 文件.bin"), Encoding.ASCII.GetString(spaceBytes));
+        Program.WriteUtf8(Path.Combine(local, "小文件.txt"), "hi");
+        api.AddRepo("tester", "demo");
+        api.AddFile("tester", "demo", "main", ".gitattributes", "*.log text\n");
+        api.AddFile("tester", "demo", "main", "已有.txt", "保留");
+        var session = await lfsRepo.OpenAsync(null, "tester", "demo", null);
+        var paths = new List<string> { Path.Combine(local, "大文件.bin"), Path.Combine(local, "带空格 目录"), Path.Combine(local, "小文件.txt") };
+        var preview = lfsRepo.PreviewUpload(session, "资料", paths);
+        Check.Equal(0, preview.Plan.Errors.Count + preview.Plan.Conflicts.Count, "LFS 预览计划有效：" + string.Join("；", preview.Plan.Errors.Concat(preview.Plan.Conflicts)));
+        Check.True(preview.Plan.LargeFilesForLfs.SequenceEqual(new[] { "大文件.bin", "带空格 目录/大 文件.bin" }), "超过阈值的两个文件进入 LFS：" + string.Join(",", preview.Plan.LargeFilesForLfs));
+        Check.Equal(0, preview.Plan.TooLargeFiles.Count, "阈值内的大文件不算超限");
+
+        var progress = new List<RepoUploadProgress>();
+        var commitsBefore = api.Commits.Count;
+        var outcome = await lfsRepo.UploadAsync(session, preview, "仓库页 LFS 上传测试", onProgress: p => progress.Add(p));
+        Check.Equal(3, outcome.UploadedPaths, "三个文件计入上传路径");
+        Check.Equal(1, api.Commits.Count - commitsBefore, "LFS 对象、指针与 .gitattributes 合并在一个提交里");
+        Check.True(outcome.LfsFiles.Count == 2 && outcome.LfsFiles.Contains("资料/大文件.bin") && outcome.LfsFiles.Contains("资料/带空格 目录/大 文件.bin"), "结果列出两个 LFS 文件：" + string.Join(",", outcome.LfsFiles));
+        var bigOid = Convert.ToHexString(SHA256.HashData(bigBytes)).ToLowerInvariant();
+        var spaceOid = Convert.ToHexString(SHA256.HashData(spaceBytes)).ToLowerInvariant();
+        Check.True(api.Calls.Contains("LfsBatch"), "调用了 Git LFS Batch API");
+        Check.Equal(2, api.LfsObjects.Count, "两个大文件作为 LFS 对象上传");
+        Check.True(api.LfsObjects.TryGetValue(bigOid, out var storedBig) && storedBig.SequenceEqual(bigBytes), "大文件 LFS 对象内容与 SHA-256 一致");
+        Check.True(api.LfsObjects.TryGetValue(spaceOid, out var storedSpace) && storedSpace.SequenceEqual(spaceBytes), "带空格文件夹内大文件的 LFS 对象正确");
+        Check.True(progress.Count >= 2 && Math.Abs(progress[^1].Percent - 100) < 0.001, "进度到达 100%");
+        Check.Equal(3, progress[^1].CompletedFiles, "完成文件计数包含 LFS 文件");
+
+        var updated = await lfsRepo.OpenAsync(null, "tester", "demo", null);
+        var pointerBig = await lfsRepo.ReadFileAsync(updated, "资料/大文件.bin");
+        Check.Equal($"version https://git-lfs.github.com/spec/v1\noid sha256:{bigOid}\nsize {bigBytes.Length}\n", pointerBig.Text, "大文件在仓库中是标准 LFS 指针");
+        var pointerSpace = await lfsRepo.ReadFileAsync(updated, "资料/带空格 目录/大 文件.bin");
+        Check.Equal($"version https://git-lfs.github.com/spec/v1\noid sha256:{spaceOid}\nsize {spaceBytes.Length}\n", pointerSpace.Text, "带空格路径的大文件也是 LFS 指针");
+        Check.Equal("hi", (await lfsRepo.ReadFileAsync(updated, "资料/小文件.txt")).Text, "小文件仍走普通 blob 且内容正确");
+        Check.Equal("保留", (await lfsRepo.ReadFileAsync(updated, "已有.txt")).Text, "已有文件保持不变");
+        var expectedAttributes = "*.log text\n" +
+                                 "资料/大文件.bin filter=lfs diff=lfs merge=lfs -text\n" +
+                                 "资料/带空格[[:space:]]目录/大[[:space:]]文件.bin filter=lfs diff=lfs merge=lfs -text\n";
+        Check.Equal(expectedAttributes, (await lfsRepo.ReadFileAsync(updated, ".gitattributes")).Text, "保留已有规则、追加 LFS 规则并转义路径中的空格");
+
+        // 同一个 LFS 对象再次上传：Batch 不再返回上传动作，不应重复上传对象或重复追加 .gitattributes 规则。
+        var previewAgain = lfsRepo.PreviewUpload(updated, "资料", new List<string> { Path.Combine(local, "大文件.bin") });
+        var outcomeAgain = await lfsRepo.UploadAsync(updated, previewAgain, "再次上传同一大文件");
+        Check.True(outcomeAgain.LfsFiles.SequenceEqual(new[] { "资料/大文件.bin" }), "再次上传仍归入 LFS");
+        Check.Equal(2, api.LfsObjects.Count, "已存在的 LFS 对象不重复上传");
+        var updatedAgain = await lfsRepo.OpenAsync(null, "tester", "demo", null);
+        Check.Equal(expectedAttributes, (await lfsRepo.ReadFileAsync(updatedAgain, ".gitattributes")).Text, "已存在的同一 LFS 规则不重复追加");
+
+        // 关闭 Git LFS：预览即报超限，执行阶段也拒绝且不产生新提交。
+        var s = settings.Current;
+        s.UseLfsForLargeFiles = false;
+        settings.Save(s);
+        var disabledPreview = lfsRepo.PreviewUpload(updatedAgain, "关闭LFS", new List<string> { Path.Combine(local, "大文件.bin") });
+        Check.Equal(1, disabledPreview.Plan.TooLargeFiles.Count, "关闭 LFS 时超过阈值的文件被列为超限");
+        Check.True(disabledPreview.Plan.Errors.Any(e => e.Contains("Git LFS") || e.Contains("Release")), "关闭 LFS 的提示给出备选方案");
+        var commitsBeforeDisabled = api.Commits.Count;
+        await Check.ThrowsAsync(() => lfsRepo.UploadAsync(updatedAgain, previewAgain, "不应上传"), "too_large", "关闭 LFS 后执行阶段拒绝超阈值文件");
+        Check.Equal(commitsBeforeDisabled, api.Commits.Count, "拒绝时没有生成提交");
+    }
+
+    private static async Task RepositoryDownload()
+    {
+        var (api, repo, _, accounts, settings) = Setup("download");
+        api.AddRepo("tester", "demo");
+        api.AddFile("tester", "demo", "main", "docs/说明.txt", "下载中文内容");
+        var imageBytes = new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x00, 0x01, 0xFE, 0x7F };
+        api.AddFile("tester", "demo", "main", "assets/图片.png", imageBytes);
+        api.AddFile("tester", "demo", "main", "external/keep.txt", "保留");
+
+        // 先用很小的阈值让 Fake API 走一遍 Git LFS 上传，准备一个真实的 LFS 指针文件。
+        var lfsRepo = new RepositoryService(accounts, settings, _ => api, maxInlineFileBytes: 4);
+        var sourceDir = Path.Combine(Path.GetDirectoryName(AppPaths.DataDir)!, "下载测试源");
+        Program.DeleteDirHard(sourceDir);
+        Directory.CreateDirectory(sourceDir);
+        var bigBytes = Enumerable.Range(0, 4000).Select(i => (byte)(i * 11 % 256)).ToArray();
+        var bigSource = Path.Combine(sourceDir, "大文件.bin");
+        await File.WriteAllBytesAsync(bigSource, bigBytes);
+        Program.WriteUtf8(Path.Combine(sourceDir, "小文件.txt"), "hi");
+        var session = await repo.OpenAsync(null, "tester", "demo", null);
+        var prepared = lfsRepo.PreviewUpload(session, "资料", new List<string> { bigSource, Path.Combine(sourceDir, "小文件.txt") });
+        var uploaded = await lfsRepo.UploadAsync(session, prepared, "准备 LFS 文件");
+        Check.True(uploaded.LfsFiles.SequenceEqual(new[] { "资料/大文件.bin" }), "准备阶段通过 Git LFS 上传大文件");
+        session = await repo.OpenAsync(null, "tester", "demo", null);
+        Check.Equal(6, session.Files.Count, "仓库共 6 个文件（含 .gitattributes 与 LFS 指针）");
+
+        var targetRoot = Path.Combine(Path.GetDirectoryName(AppPaths.DataDir)!, "下载目标文件夹");
+        Program.DeleteDirHard(targetRoot);
+        Directory.CreateDirectory(targetRoot);
+        var singleDest = Path.Combine(targetRoot, "单个", "说明.txt");
+        var singleProgress = new List<long>();
+        var single = await repo.DownloadFileAsync(session, "docs/说明.txt", singleDest, p => singleProgress.Add(p));
+        Check.Equal(1, single.Files, "单文件下载计数为 1");
+        Check.Equal(0, single.LfsFiles, "普通文本不是 LFS 对象");
+        Check.Equal("下载中文内容", await File.ReadAllTextAsync(singleDest, Encoding.UTF8), "单文件内容一致（自动创建父目录）");
+        Check.Equal(new FileInfo(singleDest).Length, single.Bytes, "返回字节数与磁盘文件一致");
+        Check.Equal(single.Bytes, singleProgress[^1], "单文件进度最终到达文件大小");
+        Check.True(!Directory.EnumerateFiles(Path.GetDirectoryName(singleDest)!, "*.githubup-part-*").Any(), "下载完成后无临时残余");
+
+        await File.WriteAllTextAsync(singleDest, "旧内容长长长长长长长长长长长长长长长长", new UTF8Encoding(false));
+        var overwritten = await repo.DownloadFileAsync(session, "docs/说明.txt", singleDest);
+        Check.Equal("下载中文内容", await File.ReadAllTextAsync(singleDest, Encoding.UTF8), "已有本地文件被完整覆盖为下载内容");
+        Check.Equal(1, overwritten.Files, "覆盖下载成功");
+        Check.True(!Directory.EnumerateFiles(Path.GetDirectoryName(singleDest)!, "*.githubup-part-*").Any(), "覆盖下载后无临时残余");
+
+        var imageDest = Path.Combine(targetRoot, "图片.png");
+        var image = await repo.DownloadFileAsync(session, "assets/图片.png", imageDest);
+        Check.True((await File.ReadAllBytesAsync(imageDest)).SequenceEqual(imageBytes), "二进制文件逐字节一致");
+        Check.Equal((long)imageBytes.Length, image.Bytes, "二进制文件大小一致");
+
+        var lfsDest = Path.Combine(targetRoot, "还原的大文件.bin");
+        var lfsProgress = new List<long>();
+        var lfsSingle = await repo.DownloadFileAsync(session, "资料/大文件.bin", lfsDest, p => lfsProgress.Add(p));
+        Check.Equal(1, lfsSingle.LfsFiles, "单文件下载识别并还原 Git LFS 对象");
+        Check.True((await File.ReadAllBytesAsync(lfsDest)).SequenceEqual(bigBytes), "LFS 文件还原为原始内容（不是指针文本）");
+        Check.Equal((long)bigBytes.Length, lfsSingle.Bytes, "LFS 返回原始对象大小");
+        Check.Equal((long)bigBytes.Length, lfsProgress[^1], "LFS 下载进度最终为原始对象大小");
+        Check.True(api.Calls.Contains("LfsBatchDownload") && api.Calls.Contains("LfsDownload"), "Fake API 收到 LFS 下载请求");
+        Check.Equal($"version https://git-lfs.github.com/spec/v1\noid sha256:{Convert.ToHexString(SHA256.HashData(bigBytes)).ToLowerInvariant()}\nsize {bigBytes.Length}\n", (await repo.ReadFileAsync(session, "资料/大文件.bin")).Text, "仓库中仍是标准 LFS 指针（下载不修改远端）");
+
+        // 文件夹：递归落盘为真实文件夹，不生成 zip / 7z。
+        var folderDest = Path.Combine(targetRoot, "下载的资料");
+        var folderProgress = new List<RepoDownloadProgress>();
+        var folder = await repo.DownloadFolderAsync(session, "资料", folderDest, p => folderProgress.Add(p));
+        Check.Equal(2, folder.Files, "文件夹内 2 个文件全部下载");
+        Check.Equal(1, folder.LfsFiles, "文件夹下载还原 1 个 LFS 文件");
+        Check.Equal(Path.GetFullPath(folderDest), folder.DestinationPath, "返回目标文件夹路径");
+        Check.True((await File.ReadAllBytesAsync(Path.Combine(folderDest, "大文件.bin"))).SequenceEqual(bigBytes), "文件夹内 LFS 大文件内容逐字节一致");
+        Check.Equal("hi", await File.ReadAllTextAsync(Path.Combine(folderDest, "小文件.txt"), Encoding.UTF8), "文件夹内普通文件保留内容");
+        var folderFiles = Directory.GetFiles(folderDest, "*", SearchOption.AllDirectories);
+        Check.True(folderFiles.Length == 2 && folderFiles.All(f => !f.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) && !f.EndsWith(".7z", StringComparison.OrdinalIgnoreCase)), "文件夹直接下载为目录，不压缩打包");
+        Check.True(folderProgress.Count >= 2 && folderProgress[^1].CompletedFiles == 2 && folderProgress[^1].TotalFiles == 2 && Math.Abs(folderProgress[^1].Percent - 100) < 0.001, "文件夹进度到达 100%");
+        Check.True(!Directory.EnumerateFiles(folderDest, "*.githubup-part-*", SearchOption.AllDirectories).Any(), "文件夹下载无临时残余");
+
+        // 再次下载到同一文件夹：同名文件被覆盖还原，额外文件保留，不删除整个目录。
+        await File.WriteAllTextAsync(Path.Combine(folderDest, "小文件.txt"), "本地改动", new UTF8Encoding(false));
+        await File.WriteAllTextAsync(Path.Combine(folderDest, "额外.txt"), "保留我", new UTF8Encoding(false));
+        var folderAgain = await repo.DownloadFolderAsync(session, "资料", folderDest);
+        Check.Equal(2, folderAgain.Files, "再次下载成功");
+        Check.Equal("hi", await File.ReadAllTextAsync(Path.Combine(folderDest, "小文件.txt"), Encoding.UTF8), "同名本地文件被覆盖为远端内容");
+        Check.Equal("保留我", await File.ReadAllTextAsync(Path.Combine(folderDest, "额外.txt"), Encoding.UTF8), "目标文件夹内与仓库无关的已有文件保留");
+
+        // 根目录下载：保留整个目录层级。
+        var allDest = Path.Combine(targetRoot, "整个仓库");
+        var all = await repo.DownloadFolderAsync(session, "", allDest);
+        Check.Equal(session.Files.Count, all.Files, "根目录下载包含全部文件");
+        Check.Equal(1, all.LfsFiles, "根目录下载同样还原 LFS 文件");
+        Check.Equal("下载中文内容", await File.ReadAllTextAsync(Path.Combine(allDest, "docs", "说明.txt"), Encoding.UTF8), "保留嵌套目录层级与中文文件名");
+        Check.True((await File.ReadAllBytesAsync(Path.Combine(allDest, "assets", "图片.png"))).SequenceEqual(imageBytes), "嵌套二进制文件正确");
+        Check.True((await File.ReadAllBytesAsync(Path.Combine(allDest, "资料", "大文件.bin"))).SequenceEqual(bigBytes), "嵌套 LFS 文件恢复原始内容");
+        Check.True(File.Exists(Path.Combine(allDest, ".gitattributes")), ".gitattributes 等点文件也能下载");
+
+        // 远端空目录：创建本地空文件夹，不报错。
+        var emptyDest = Path.Combine(targetRoot, "空文件夹下载");
+        var empty = await repo.DownloadFolderAsync(session, "没有内容的目录", emptyDest);
+        Check.Equal(0, empty.Files, "空文件夹下载 0 个文件");
+        Check.True(Directory.Exists(emptyDest), "空文件夹仍创建本地目录");
+        Check.True(!Directory.EnumerateFiles(emptyDest, "*", SearchOption.AllDirectories).Any(), "空文件夹内没有生成压缩包");
+
+        var missingDest = Path.Combine(targetRoot, "不存在.txt");
+        await Check.ThrowsAsync(() => repo.DownloadFileAsync(session, "docs/没有这个文件.txt", missingDest), "not_found", "下载不存在的文件报 not_found");
+        Check.True(!File.Exists(missingDest), "失败时没有写出目标文件");
+
+        Check.Equal("a_b.txt", RepositoryService.SanitizeLocalName("a:b.txt"), "建议保存名替换 Windows 非法字符");
+        Check.Equal("_CON", RepositoryService.SanitizeLocalName("CON"), "建议保存名避开 Windows 保留设备名");
+        Check.Equal("_CON.txt", RepositoryService.SanitizeLocalName("CON.txt"), "带扩展名的保留设备名也被处理");
+        Check.Equal("download", RepositoryService.SanitizeLocalName("..."), "空名称回退为 download");
+
+        // 仓库中不兼容 Windows 的路径必须在写盘前被拒绝。
+        api.AddRepo("tester", "bad");
+        api.AddFile("tester", "bad", "main", "正常/ok.txt", "ok");
+        api.AddFile("tester", "bad", "main", "危险/bad:name.txt", "x");
+        api.AddFile("tester", "bad", "main", "保留名/CON.txt", "x");
+        api.AddFile("tester", "bad", "main", "../逃逸.txt", "x");
+        var badSession = await repo.OpenAsync(null, "tester", "bad", null);
+        var badOut = Path.Combine(targetRoot, "不合规下载");
+        var badEx = await Check.ThrowsAsync(() => repo.DownloadFolderAsync(badSession, "", badOut), "invalid_path", "含 Windows 不支持的路径时拒绝文件夹下载");
+        Check.True(badEx.Message.Contains("::") || badEx.Message.Contains("Windows"), "错误说明 Windows 路径不兼容");
+        Check.True(!Directory.Exists(badOut), "路径校验失败时尚未创建目标文件夹或写入任何文件");
+        var badSingleOut = Path.Combine(targetRoot, "另存为_ok.txt");
+        await repo.DownloadFileAsync(badSession, "正常/ok.txt", badSingleOut);
+        Check.Equal("ok", await File.ReadAllTextAsync(badSingleOut, Encoding.UTF8), "同一仓库里路径合法的文件仍可单独下载");
     }
 
     private static async Task BranchAdmin()
@@ -265,15 +461,15 @@ internal static class RepositoryTests
         Check.Equal(1, list.Count, "列出一个 Release");
         Check.Equal(2, list[0].Assets.Count, "包含两个附件");
 
-        var created = await admin.CreateReleaseAsync(null, "tester", "demo", "v0.3.0", "", "新版本说明", true, true);
-        Check.Equal("v0.3.0", created.Name, "标题为空时默认等于 tag");
+        var created = await admin.CreateReleaseAsync(null, "tester", "demo", "v0.4.0", "", "新版本说明", true, true);
+        Check.Equal("v0.4.0", created.Name, "标题为空时默认等于 tag");
         Check.True(created.Draft && created.Prerelease, "草稿与预发布标记");
-        Check.Contains("/releases/tag/v0.3.0", created.HtmlUrl, "Release 链接");
-        await Check.ThrowsAsync(() => admin.CreateReleaseAsync(null, "tester", "demo", "v0.3.0", null, null, false, false), "release_exists", "重复 tag 不能创建 Release");
+        Check.Contains("/releases/tag/v0.4.0", created.HtmlUrl, "Release 链接");
+        await Check.ThrowsAsync(() => admin.CreateReleaseAsync(null, "tester", "demo", "v0.4.0", null, null, false, false), "release_exists", "重复 tag 不能创建 Release");
         await Check.ThrowsAsync(() => admin.CreateReleaseAsync(null, "tester", "demo", "bad..tag", null, null, false, false), "invalid_args", "非法 tag");
 
-        var updated = await admin.UpdateReleaseAsync(null, "tester", "demo", created.Id, "v0.3.0-rc1", "候选版", "正文已修改", false, true);
-        Check.Equal("v0.3.0-rc1", updated.TagName, "tag 可修改");
+        var updated = await admin.UpdateReleaseAsync(null, "tester", "demo", created.Id, "v0.4.0-rc1", "候选版", "正文已修改", false, true);
+        Check.Equal("v0.4.0-rc1", updated.TagName, "tag 可修改");
         Check.Equal("候选版", updated.Name, "标题可修改");
         Check.Equal("正文已修改", updated.Body, "正文可修改");
         Check.True(!updated.Draft && updated.Prerelease, "草稿可取消、预发布保持");
@@ -296,7 +492,7 @@ internal static class RepositoryTests
     {
         var handler = new FakeHttpHandler();
         using var http = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
-        var client = new GitHubClient(http, "https://api.github.com", "https://uploads.github.com", "GithubUP.Tests/0.3.0");
+        var client = new GitHubClient(http, "https://api.github.com", "https://uploads.github.com", "GithubUP.Tests/0.4.0");
         using var cts = new CancellationTokenSource();
         var token = cts.Token;
 
@@ -311,9 +507,9 @@ internal static class RepositoryTests
                 return FakeHttpHandler.Json(HttpStatusCode.Created, "{\"ref\":\"refs/heads/feature/x\",\"object\":{\"sha\":\"abc123\"}}");
             if (method == "DELETE" && path == "/repos/tester/demo/git/refs/heads/feature/x") return new HttpResponseMessage(HttpStatusCode.NoContent);
             if (method == "GET" && path == "/repos/tester/demo/releases")
-                return FakeHttpHandler.Json(HttpStatusCode.OK, "[{\"id\":42,\"tag_name\":\"v0.3.0\",\"name\":\"标题\",\"body\":\"正文\",\"draft\":false,\"prerelease\":true,\"html_url\":\"https://github.com/tester/demo/releases/tag/v0.3.0\",\"assets\":[{\"id\":7,\"name\":\"a.zip\",\"size\":12}]}]");
+                return FakeHttpHandler.Json(HttpStatusCode.OK, "[{\"id\":42,\"tag_name\":\"v0.4.0\",\"name\":\"标题\",\"body\":\"正文\",\"draft\":false,\"prerelease\":true,\"html_url\":\"https://github.com/tester/demo/releases/tag/v0.4.0\",\"assets\":[{\"id\":7,\"name\":\"a.zip\",\"size\":12}]}]");
             if (method == "POST" && path == "/repos/tester/demo/releases")
-                return FakeHttpHandler.Json(HttpStatusCode.Created, "{\"id\":43,\"tag_name\":\"v0.3.0\",\"name\":\"候选\",\"body\":\"说明\",\"draft\":true,\"prerelease\":true,\"html_url\":\"https://github.com/tester/demo/releases/tag/v0.3.0\"}");
+                return FakeHttpHandler.Json(HttpStatusCode.Created, "{\"id\":43,\"tag_name\":\"v0.4.0\",\"name\":\"候选\",\"body\":\"说明\",\"draft\":true,\"prerelease\":true,\"html_url\":\"https://github.com/tester/demo/releases/tag/v0.4.0\"}");
             if (method == "PATCH" && path == "/repos/tester/demo/releases/43")
                 return FakeHttpHandler.Json(HttpStatusCode.OK, "{\"id\":43,\"tag_name\":\"v0.3.1\",\"name\":\"新标题\",\"body\":\"新正文\",\"draft\":false,\"prerelease\":true,\"html_url\":\"https://github.com/tester/demo/releases/tag/v0.3.1\"}");
             if (method == "DELETE" && path == "/repos/tester/demo/releases/43") return new HttpResponseMessage(HttpStatusCode.NoContent);
@@ -350,10 +546,10 @@ internal static class RepositoryTests
         Check.True(releases[0].Prerelease && releases[0].Assets.Count == 1, "预发布与附件反序列化");
         Check.Contains("/releases?", handler.Requests[^1].Url, "列表分页参数");
 
-        var created = await client.CreateReleaseAsync("t", "tester", "demo", "v0.3.0", "候选", "说明", true, true, token);
+        var created = await client.CreateReleaseAsync("t", "tester", "demo", "v0.4.0", "候选", "说明", true, true, token);
         Check.Equal(43L, created.Id, "创建 Release 响应");
         var createBody = handler.Requests[^1].Body ?? "";
-        Check.Contains("\"tag_name\":\"v0.3.0\"", createBody, "创建 tag_name");
+        Check.Contains("\"tag_name\":\"v0.4.0\"", createBody, "创建 tag_name");
         Check.Contains("\"draft\":true", createBody, "创建 draft");
         using (var createDoc = JsonDocument.Parse(createBody))
         {

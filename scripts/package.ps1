@@ -18,7 +18,7 @@ if ($env:SEVENZIP) { $sevenZip = $env:SEVENZIP } else { $sevenZip = Join-Path $s
 if ($env:ISCC) { $iscc = $env:ISCC } else { $iscc = Join-Path $sdkRoot 'innosetup-6.4.3\app\ISCC.exe' }
 $pack = Join-Path $repo 'pack'
 $publish = Join-Path $pack 'publish-fdd'
-$version = '0.3.0'
+$version = '0.4.0'
 if (-not (Test-Path (Join-Path $publish 'GithubUP.exe'))) { throw '找不到 pack\publish-fdd，请先运行 scripts\build.ps1。' }
 if (-not (Test-Path (Join-Path $publish 'git\cmd\git.exe'))) { throw '发布目录里没有内置 PortableGit，请先运行 scripts\build.ps1。' }
 if (Test-Path (Join-Path $publish 'coreclr.dll')) { throw '发布目录里出现了 coreclr.dll；本脚本只产出不含自包含 .NET 运行时的框架依赖版。' }
@@ -36,7 +36,7 @@ $licenseText = "GithubUP $version · 安装许可协议`r`n开发者：ManYi（L
 $beforeText = @"
 GithubUP $version · 请先阅读：运行环境说明（框架依赖版）
 
-本安装包是「框架依赖版」：不包含 .NET 运行时，但已内置完整的 PortableGit 与 Dsh-GitHub-UP 扩展文件。
+本安装包是「框架依赖版」：不包含 .NET 运行时，但已内置完整的 PortableGit、7-Zip 命令行与 Dsh-GitHub-UP 扩展文件。
 
 1. 目标电脑需要先安装 Microsoft .NET 8 Desktop Runtime（x64，也称 .NET Desktop Runtime 8）或更高版本的 8.0.x 补丁。
    - 官方下载页：https://dotnet.microsoft.com/download/dotnet/8.0 （选择 .NET Desktop Runtime 8.0.x · Windows x64）
@@ -80,7 +80,7 @@ if (-not $SkipPortable) {
     if ($code -gt 1) { throw "7-Zip 打包失败（退出码 $code）。" }
     if ($code -eq 1) { Write-Host '7-Zip 给出警告（退出码 1），通常是文件在打包期间被占用。' -ForegroundColor Yellow }
     $listing = (& $sevenZip l $portableOut | Out-String)
-    foreach ($name in 'GithubUP\GithubUP.exe', 'GithubUP\GithubUP.AskPass.exe', 'GithubUP\git\cmd\git.exe', 'GithubUP\extensions\Dsh-GitHub-UP\index.js', 'GithubUP\docs\LICENSE.txt') {
+foreach ($name in 'GithubUP\GithubUP.exe', 'GithubUP\GithubUP.AskPass.exe', 'GithubUP\git\cmd\git.exe', 'GithubUP\tools\7z\7z.exe', 'GithubUP\tools\7z\7z.dll', 'GithubUP\extensions\Dsh-GitHub-UP\index.js', 'GithubUP\docs\LICENSE.txt') {
         if ($listing -notmatch [regex]::Escape($name)) { throw "绿色包内容校验失败：缺少 $name" }
     }
     if ($listing -match 'GithubUP\\coreclr\.dll') { throw '绿色包意外包含了自包含运行时文件 coreclr.dll。' }
