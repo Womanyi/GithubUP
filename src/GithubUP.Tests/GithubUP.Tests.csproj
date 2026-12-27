@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <LangVersion>12</LangVersion>
+    <AssemblyName>GithubUP.Tests</AssemblyName>
+    <RootNamespace>GithubUP.Tests</RootNamespace>
+    <Version>0.1.0</Version>
+    <Authors>ManYi（LuLu）</Authors>
+    <Company>ManYi（LuLu）</Company>
+    <Product>GithubUP</Product>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\GithubUP.Core\GithubUP.Core.csproj" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,101 @@
+<UserControl x:Class="GithubUP.App.AboutPage"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             Background="{StaticResource PaperBrush}"
+             FontFamily="Microsoft YaHei UI, Segoe UI">
+    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Padding="0,0,4,0">
+        <StackPanel Margin="30,22,26,24">
+            <TextBlock Text="关于与协议" Style="{StaticResource H1}"/>
+            <TextBlock Margin="1,4,0,0" Style="{StaticResource Muted}" FontSize="13" Text="作者、版本、许可证、用户协议、免责声明与第三方声明。"/>
+
+            <!-- 作者信息 -->
+            <Border Style="{StaticResource Card}" Margin="0,14,0,0">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+                    <Image Source="Resources/app-icon.png" Width="64" Height="64" VerticalAlignment="Top" RenderOptions.BitmapScalingMode="HighQuality"/>
+                    <StackPanel Grid.Column="1" Margin="16,0,0,0">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="GithubUP" FontSize="21" FontWeight="Bold" Foreground="{StaticResource InkBrush}"/>
+                            <Border Background="{StaticResource AccentSoftBrush}" CornerRadius="6" Padding="8,2" Margin="10,0,0,0" VerticalAlignment="Center">
+                                <TextBlock x:Name="VersionBadge" Text="v0.1.0" FontSize="11.5" Foreground="{StaticResource AccentDarkBrush}"/>
+                            </Border>
+                        </StackPanel>
+                        <TextBlock Style="{StaticResource Muted}" Margin="0,6,0,0" FontSize="12.5" LineHeight="20"
+                                   Text="把本机文件、文件夹或一次 Release 附件交到 GitHub 的桌面小工具，也可以作为 DeepSeek Harness 扩展 Dsh-GitHub-UP 的本机后端。"/>
+                        <TextBlock Margin="0,8,0,0" FontSize="13" Foreground="{StaticResource TextBrush}">
+                            <Run Text="开发者：ManYi（LuLu）"/><Run Text="   ·   "/><Run Text="邮箱：womanyi2023@outlook.com"/>
+                        </TextBlock>
+                        <TextBlock Margin="0,4,0,0" Style="{StaticResource Muted}" FontSize="12.5"
+                                   Text="许可证：GPL-3.0-or-later（GNU 通用公共许可证第 3 版或更高版本）。版权所有 © 2026 ManYi（LuLu）。"/>
+                    </StackPanel>
+                </Grid>
+            </Border>
+
+            <!-- 文档 -->
+            <Border Style="{StaticResource Card}" Margin="0,12,0,0">
+                <StackPanel>
+                    <TextBlock Text="协议、许可与更新日志" Style="{StaticResource H2}"/>
+                    <TextBlock Style="{StaticResource Muted}" Margin="0,6,0,0" FontSize="12.5"
+                               Text="以下文本随程序发布在 docs 文件夹里，可以随时再次阅读。首次启动时已要求阅读并同意用户协议与免责声明。"/>
+                    <WrapPanel Margin="0,11,0,0">
+                        <Button Content="阅读《用户协议》" Style="{StaticResource SecondaryButton}" Click="Agreement_Click" Margin="0,0,8,8"/>
+                        <Button Content="阅读《免责声明》" Style="{StaticResource SecondaryButton}" Click="Disclaimer_Click" Margin="0,0,8,8"/>
+                        <Button Content="查看 GPL-3.0 全文" Style="{StaticResource SecondaryButton}" Click="License_Click" Margin="0,0,8,8"/>
+                        <Button Content="查看第三方声明" Style="{StaticResource SecondaryButton}" Click="ThirdParty_Click" Margin="0,0,8,8"/>
+                        <Button Content="查看更新日志摘要" Style="{StaticResource SecondaryButton}" Click="Changelog_Click" Margin="0,0,8,8"/>
+                        <Button Content="使用说明" Style="{StaticResource SecondaryButton}" Click="Readme_Click" Margin="0,0,8,8"/>
+                    </WrapPanel>
+                    <TextBlock Style="{StaticResource Muted}" Margin="0,3,0,0" FontSize="12"
+                               Text="也可以在资源管理器里打开："/>
+                    <WrapPanel Margin="0,6,0,0">
+                        <Button Content="打开用户协议文件" Style="{StaticResource GhostButton}" Click="OpenAgreementFile_Click" Margin="0,0,4,4"/>
+                        <Button Content="打开 CHANGELOG.md" Style="{StaticResource GhostButton}" Click="OpenChangelogFile_Click" Margin="0,0,4,4"/>
+                        <Button Content="打开 GPL-3.0 文本" Style="{StaticResource GhostButton}" Click="OpenLicenseFile_Click" Margin="0,0,4,4"/>
+                    </WrapPanel>
+                </StackPanel>
+            </Border>
+
+            <!-- 第三方 -->
+            <Border Style="{StaticResource Card}" Margin="0,12,0,0">
+                <StackPanel>
+                    <TextBlock Text="第三方与资源版权声明" Style="{StaticResource H2}"/>
+                    <TextBlock Style="{StaticResource Muted}" Margin="0,8,0,0" FontSize="12.5" LineHeight="20"
+                               Text="· .NET 8 与 WPF 桌面运行时 — Microsoft，MIT 许可证。&#x0a;· Git for Windows / PortableGit — Git 项目与 Git for Windows 贡献者，GPL-2.0（包内 LICENSE.txt 为准）。&#x0a;· Inno Setup — Jordan Russell 等，Inno Setup License。&#x0a;· 7-Zip — Igor Pavlov，LGPL-2.1+ / BSD-3-Clause（仅用于开发打包，未内含程序）。&#x0a;· GitHub REST API 与文档 — GitHub, Inc.；本工具只调用公开 API，未捆绑 GitHub 的商标或 SDK。&#x0a;· Dsh-GitHub-UP 图标与界面图形 — 本项目原创，随 GPL-3.0 发布。&#x0a;完整声明见 docs\第三方声明.txt（点击上方「查看第三方声明」）。"/>
+                </StackPanel>
+            </Border>
+
+            <!-- 诊断 -->
+            <Border Style="{StaticResource Card}" Margin="0,12,0,0">
+                <StackPanel>
+                    <TextBlock Text="诊断信息" Style="{StaticResource H2}"/>
+                    <TextBlock Style="{StaticResource Muted}" Margin="0,6,0,0" FontSize="12.5"
+                               Text="复制版本、系统、路径、Git 检测结果与最近任务状态，方便排查问题。复制前会先脱敏，不含令牌、 Authorization 头或配对口令。"/>
+                    <StackPanel Orientation="Horizontal" Margin="0,10,0,0">
+                        <Button Content="复制诊断信息" Style="{StaticResource SecondaryButton}" Click="CopyDiagnostics_Click"/>
+                        <TextBlock x:Name="DiagnosticsFeedback" Margin="12,0,0,0" VerticalAlignment="Center" FontSize="12.5" Foreground="{StaticResource AccentDarkBrush}" Visibility="Collapsed" Text="已复制到剪贴板（已脱敏）"/>
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+
+            <!-- 绿色版数据 -->
+            <Border x:Name="PortableCard" Style="{StaticResource Card}" Margin="0,12,0,0" Visibility="Collapsed">
+                <StackPanel>
+                    <TextBlock Text="绿色版数据管理" Style="{StaticResource H2}"/>
+                    <TextBlock Style="{StaticResource Muted}" Margin="0,6,0,0" FontSize="12.5" LineHeight="20"
+                               Text="当前看起来是免安装的绿色版：没有卸载器，删除本机数据需要你自己决定。账号、令牌、设置、历史、日志、配对口令与临时副本都保存在 %AppData%\GithubUP，不会跟着解压目录走。"/>
+                    <TextBlock x:Name="DataDirText" Style="{StaticResource Muted}" Margin="0,6,0,0" FontSize="12" FontFamily="Consolas, Microsoft YaHei UI"/>
+                    <StackPanel Orientation="Horizontal" Margin="0,11,0,0">
+                        <Button Content="从 DSH 停用扩展" Style="{StaticResource SecondaryButton}" Click="DisableExtension_Click" Margin="0,0,8,0"/>
+                        <Button Content="删除本机账号数据并打开绿色目录" Style="{StaticResource DangerButton}" Click="DeletePortableData_Click"/>
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+
+            <TextBlock Style="{StaticResource Muted}" Margin="2,14,0,0" FontSize="11.5" HorizontalAlignment="Center"
+                       Text="GithubUP v0.1.0 · 软件按「现状」提供 · 详见用户协议与免责声明"/>
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

@@ -1,0 +1,24 @@
+# 构建与发布产物（由 scripts\build.ps1 / package.ps1 重新生成）
+**/bin/
+**/obj/
+pack/publish/
+pack/publish-fdd/
+pack/portable/
+pack/github-publish/
+pack/*.7z
+pack/*.exe
+pack/*.log
+
+# 开发期临时文件与生成的安装协议副本
+.tmp/
+*.user
+*.suo
+.vs/
+installer/安装许可协议.txt
+installer/框架依赖版说明.txt
+
+# 不提交任何本机令牌、账号或配对文件
+accounts.bin
+link.secret
+extension.json
+server.json

@@ -1,0 +1,48 @@
+GithubUP · 第三方与资源版权声明
+版本：随 GithubUP 0.1.0 发布（2026-12-27）
+开发者：ManYi（LuLu）　womanyi2023@outlook.com
+
+GithubUP 本身按 GPL-3.0-or-later 发布，版权所有 © 2026 ManYi（LuLu）。
+本软件包含、依赖或使用了下列第三方成果。它们各自按其自身许可证授权，本声明不改变、不扩大也不限制这些许可证授予你的权利。
+
+1. .NET 8 与 WPF 桌面运行时
+   - 权利人：Microsoft Corporation 及 .NET 贡献者。
+   - 许可证：MIT License。
+   - 用途：GithubUP 界面与核心以 C# / .NET 8（net8.0-windows，WPF）编写并针对 win-x64 发布。本发布为框架依赖版：安装包与绿色包不包含 .NET 运行时（Microsoft.WindowsDesktop.App / Microsoft.NETCore.App 由使用者另行安装的 .NET 8 Desktop Runtime x64 提供，GithubUP 只在运行时链接使用，不再分发其二进制文件）。开发机使用本机已有的 .NET 8 SDK 编译与测试；第三方通知文件随 docs 附上供参考。
+   - 版权声明：Copyright (c) .NET Foundation and Contributors。完整第三方声明见 docs\third-party\dotnet-ThirdPartyNotices.txt；.NET 运行时本身的 MIT 许可证文本见 Microsoft 官方发布页与安装目录中的许可证文件。
+
+2. Git for Windows / PortableGit
+   - 权利人：Git 项目（Copyright (C) Linus Torvalds 及 Git 贡献者）、Git for Windows 贡献者、MSYS2 项目及其它内置组件作者。
+   - 许可证：主要为 GNU GPL v2（Git for Windows 分发包及其内置库可能包含其它自由软件许可证，如 OpenSSL、cURL、zlib、libexpat 等）。
+   - 用途：GithubUP 安装包与绿色包内置一份未经修改的 PortableGit（git\ 目录），用于提交、推送与仓库同步；本程序不修改系统 PATH，也不注册为全局 Git。
+   - 完整许可证与声明见安装目录 git\LICENSE.txt、git\ReleaseNotes.html 及各组件自身的许可证文件；另附 docs\third-party\Git-for-Windows-LICENSE.txt。
+   - 源码获取：Git for Windows 源码与构建脚本见 https://github.com/git-for-windows/git 与 https://gitforwindows.org/ ；对应版本为 2.56.1.windows.2 的本地安装副本。
+
+3. GitHub REST API 与 GitHub 服务
+   - 权利人：GitHub, Inc.（Microsoft 子公司）。
+   - 用途：通过 HTTPS 调用 GitHub 公开 REST API 进行账号验证、仓库创建与查询、分支与 Release 管理、Release 附件上传。GithubUP 未捆绑 GitHub 的 SDK、商标图形或官方客户端。
+   - 使用 GitHub API 须遵守 GitHub 服务条款、API 使用政策与开发者文档；GitHub API 文档采用 CC BY 4.0 等开放许可，GitHub 名称与章鱼猫图形等商标归 GitHub 所有，本软件未使用其商标图形。见 https://docs.github.com/ 。
+
+4. Inno Setup
+   - 权利人：Copyright (C) 1997-2026 Jordan Russell；Portions Copyright (C) 2000-2026 Martijn Laan。
+   - 许可证：Inno Setup License（允许免费使用与分发由 Inno Setup 生成的安装程序，详见随附的 docs\third-party\InnoSetup-LICENSE.txt）。
+   - 用途：仅用于开发阶段生成 GithubUP 安装程序；生成的安装程序包含 Inno Setup 的运行代码。本软件不重新分发 Inno Setup 编译器本体。
+
+5. 7-Zip
+   - 权利人：Copyright (C) 1999-2026 Igor Pavlov。
+   - 许可证：GNU LGPL 2.1 及 BSD 3-clause（详见 docs\third-party\7zip-License.txt）。
+   - 用途：仅在开发/发布阶段把绿色版目录压缩为 .7z 文件；最终发布的 GithubUP 程序不调用、不捆绑 7-Zip。设置与界面中提到的 7-Zip 仅指用户系统上可能已安装的压缩软件。
+
+6. DeepSeek Harness（DSH）
+   - 权利人：DeepSeek（及相关贡献者）。
+   - 用途：Dsh-GitHub-UP 是一个可选的第三方本地插件，通过 DeepSeek Harness 桌面版提供的插件管理入口登记到当前用户当前配置，界面显示名 Dsh-GitHub-UP，包名 @local/dsh-github-up，插件行 id dsh-github-up。它不冒充官方插件，不修改 DSH 安装目录中的官方文件，也不随主程序自动启用。
+   - 兼容声明：engines.dsh 为 ^0.4.0-rc.1，对应制作时本机运行版本 0.4.0-rc.1。DSH 本体未包含在 GithubUP 的发布物中，其许可证与版权归其权利人所有。
+
+7. 字体与界面图形
+   - 界面使用 Windows 系统自带的「微软雅黑 UI」「Segoe UI」与「Consolas」字体，不重新分发字体文件。
+   - GithubUP 图标、Dsh-GitHub-UP 图标（app.ico / app-icon.png / icon.svg）与界面配色为本项目原创，随 GPL-3.0 发布。
+
+8. 其它
+   - Microsoft、Windows、.NET 是 Microsoft Corporation 的商标；Git 是 Software Freedom Conservancy 的商标；其它名称与商标归各自所有者。
+   - 本软件不包含任何仿冒官方身份、绕过授权、窃取凭据或规避付费的组件。所有网络请求的目的地址与本地回环端口均可在源码中审查。
+   - 如你是某第三方成果的权利人并认为本声明或使用方式有不当之处，请通过 womanyi2023@outlook.com 联系以便更正。

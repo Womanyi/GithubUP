@@ -1,0 +1,31 @@
+{
+  "name": "@local/dsh-github-up",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Dsh-GitHub-UP：把文件、文件夹或二者的混合通过本机 GithubUP 直接上传到 GitHub，默认公开，不在插件里保存令牌。",
+  "author": "ManYi（LuLu） <womanyi2023@outlook.com>",
+  "license": "GPL-3.0-or-later",
+  "engines": {
+    "dsh": "^0.4.0-rc.1"
+  },
+  "exports": {
+    ".": "./index.js",
+    "./package.json": "./package.json",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "docs",
+    "icon.svg",
+    "README.md"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}

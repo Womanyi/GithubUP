@@ -1,2 +1,105 @@
 # GithubUP
-GithubUP · GitHub 上传工具：文件/文件夹/Release 附件上传、仓库同步与 DeepSeek Harness 扩展 Dsh-GitHub-UP（作者 ManYi（LuLu），GPL-3.0-or-later）
+
+把本机文件、文件夹，或二者混合，通过图形界面交到 GitHub；也可以发布 Release 附件、同步已有 Git 仓库，并在 DeepSeek Harness 里用工具 `github_up` 直接上传。
+
+开发者：**ManYi（LuLu）**　邮箱：**womanyi2023@outlook.com**　许可证：**GPL-3.0-or-later**
+
+> **发布形态：框架依赖版（不含自包含 .NET 运行时）。** 按伙伴的最终要求，只输出非自包含的安装包与绿色包；目标电脑需要先安装 **.NET 8 Desktop Runtime（x64）**。Git 仍内置在包内并在安装时配置用户环境。原始设计文档里关于「自包含」的描述以本 README、`CHANGELOG.md` 与实际产物为准。
+
+## 能做什么
+
+| 模式 | 做什么 |
+| --- | --- |
+| 快速上传 | 选择文件、文件夹或混合多选，提交到指定仓库分支；仓库不存在时自动创建（默认公开，可显式私人）。只在 GithubUP 数据目录准备临时副本，不污染原文件夹。 |
+| 仓库同步 | 在已有本地 Git 仓库里 `add / commit / push`；分支分歧时停下，绝不强推。 |
+| 发布附件 | 文件按原名、文件夹先打成一个 `.zip`，上传为 Release 附件；同名附件询问覆盖或自动改名。 |
+
+核心约束：Token 只在 GithubUP 内用 Windows DPAPI 加密保存，日志与界面只出现后四位或 `***`；单文件超过 100MB 不进入普通 Git 提交；疑似密钥文件名会先警告或直接拒绝；取消令牌贯穿 HTTP 与 git 子进程；卸载连同 `%AppData%\GithubUP` 一并删除，不保留账号。
+
+## 目录
+
+```
+GithubUP/
+  src/GithubUP.App/          WPF 界面（net8.0-windows，win-x64，框架依赖发布）
+  src/GithubUP.Core/         账号、规划器、GitRunner、GitHub API、TaskManager、回环服务、扩展登记
+  src/GithubUP.AskPass/      一次性的 GIT_ASKPASS 辅助程序（凭据只走环境变量）
+  src/GithubUP.Tests/        无第三方测试框架的控制台测试（21 项）
+  plugin/Dsh-GitHub-UP/      DeepSeek Harness 扩展（@local/dsh-github-up，零依赖 ESM）
+  installer/                 Inno Setup 脚本
+  docs/                      用户协议、免责声明、GPL-3.0、CHANGELOG、第三方声明、使用说明
+  pack/                      打包产物（安装包、绿色包与发布目录）
+  scripts/                   构建与打包脚本
+  .github/workflows/         可选的 GitHub Actions 检查（不自动发布）
+```
+
+## 使用
+
+运行环境：Windows 10 1809（17763）至 Windows 11 26H2，64 位；**.NET 8 Desktop Runtime（x64）**（本软件不捆绑 .NET 运行时，也不自动联网下载；官方下载页 https://dotnet.microsoft.com/download/dotnet/8.0 ）。
+
+1. 运行安装包或解压绿色包后启动 `GithubUP.exe`。
+2. 首次启动阅读并同意《用户协议》与《免责声明》。
+3. 「账号」页粘贴 GitHub 访问令牌，测试连接后保存。两种令牌都支持：经典 Personal Access Token（`ghp_…`，`repo` 范围）；fine-grained personal access token（`github_pat_…`，Contents 写权限；新建仓库还需 Administration 写权限）。测试连接统一只请求 `GET /user`。
+4. 「上传」页拖入文件/文件夹，选择模式，填写目标，点击「开始上传」。
+5. 可选：「连接」页点击「启用扩展」，把 `Dsh-GitHub-UP` 登记到当前 DeepSeek Harness 配置；新开一个 DSH 会话即可使用工具 `github_up`。安装 GithubUP 本身不会启用扩展。
+
+详细说明见 [docs/README.txt](docs/README.txt)。
+
+## 构建与打包（开发机）
+
+前置：.NET 8 SDK、可用的 PortableGit、Inno Setup、7-Zip。默认从 `D:\我的资料\deepseekWork\运行库和sdk` 读取，不需要联网下载；可用环境变量覆盖（见 `scripts/build.ps1`）。
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build.ps1 -SkipTests      # 编译、测试、发布目录
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\package.ps1             # 安装包 + 绿色包
+```
+
+发布到 GitHub（可选，需要你提供有 `repo` 权限的令牌；令牌只用于本次进程，不落盘、不打印）：
+
+```powershell
+$env:GITHUBUP_PUBLISH_TOKEN = 'github_pat_...'   # 或经典 ghp_...
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\publish-github.ps1
+```
+
+脚本会确保私人仓库 `GithubUP` 存在、把源码提交并推送到默认分支，创建/复用 `v0.1.0` Release，并上传两个 fdd 附件；也可在软件里添加令牌后直接用「上传 / 发布附件」完成。
+
+产物（只输出框架依赖版，不产出自包含 .NET 运行时版本）：
+
+- `pack/GithubUP-0.1.0-win-x64-fdd-setup.exe`（Inno Setup，当前用户安装，无需管理员，安装过程不联网）
+- `pack/GithubUP-0.1.0-win-x64-fdd-portable.7z`（解压即用，不写注册表，不自动启用扩展）
+
+两个包都是**框架依赖版**：不包含 .NET 运行时，目标电脑需已安装 .NET 8 Desktop Runtime（x64）；包内包含程序本体（约 1 MB 级）+ 内置完整 PortableGit（`git\`）+ 扩展文件夹（`extensions\Dsh-GitHub-UP\`）+ `docs\`。开发机使用本机已有的 .NET 8 SDK 编译、测试与发布，不需要联网下载运行库。
+
+安装时还会为当前用户配置 Git 环境：把 `<安装目录>\git\cmd` 追加到用户 `PATH`（已有则不重复），设置用户环境变量 `GITHUBUP_GIT_PATH=<安装目录>\git\cmd\git.exe`，并广播环境变更；卸载时只移除这两项由安装器写入的内容。GithubUP 启动 git 子进程时另外设置本次进程的 `GIT_EXEC_PATH`，不修改系统级 PATH，不覆盖你原有的 Git，也不写全局 `git config`。绿色包不自动改 PATH，直接使用解压目录里的内置 Git。
+
+## 扩展 Dsh-GitHub-UP
+
+- 包名 `@local/dsh-github-up`，插件行 id `dsh-github-up`，显示名 `Dsh-GitHub-UP`，`engines.dsh: ^0.4.0-rc.1`。
+- 注册工具 `github_up`：参数 `mode`（quick/sync/release）、`paths`、`owner`、`repo`、`branch`/`tag`、`message`、`visibility`。省略 `visibility` 即公开；只有显式 `private` 才是私人。调用即上传，不再二次确认。
+- 插件不保存、不读取 Token，不执行 git，不直接调用 GitHub API；只把任务交给 `http://127.0.0.1:<port>`，除 `/health` 外都带配对口令。
+- 程序未打开时，插件按 `%AppData%\GithubUP\extension.json` 里的 exe 路径拉起 GithubUP 并等待 `/health`，超时或失败会如实返回原因。
+- 启用/停用唯一入口是 GithubUP 的「连接」页；详见 [plugin/Dsh-GitHub-UP/README.md](plugin/Dsh-GitHub-UP/README.md)。
+
+## 数据与卸载
+
+数据目录：`%AppData%\GithubUP\`（`accounts.bin`、`settings.json`、`history.json`、`link.secret`、`extension.json`、`server.json`、`logs\`、`work\`）。
+
+安装目录：`%LocalAppData%\Programs\GithubUP`（可在向导中修改，允许中文路径）。卸载会删除安装目录、开始菜单与卸载注册表项、扩展登记和 `%AppData%\GithubUP`；不会删除你的项目仓库、系统原有 Git、已上传到 GitHub 的内容或 `D:\我的资料\deepseekWork\运行库和sdk` 里的共享运行库。
+
+## 测试
+
+`src/GithubUP.Tests` 是一个无第三方依赖的控制台测试程序，覆盖：脱敏；仓库名/所有者/分支/tag 校验；忽略规则；规划器（混合、冲突、上限、Release、数据目录保护）；DPAPI 账号保险箱；设置与历史；GitHub API 错误映射与流式上传 Content-Length；回环鉴权；快速上传整合（本地裸仓库远端、中文路径、`.gitkeep`、提交作者）；远程分支已存在不强推；仓库同步整合（无改动不造空提交、分歧不覆盖远程）；取消；Release 整合（zip、自动改名、旧附件保留）；扩展状态判定。
+
+```powershell
+dotnet run --project src\GithubUP.Tests -c Release
+```
+
+## 文档
+
+- [用户协议](docs/用户协议.txt)
+- [免责声明](docs/免责声明.txt)
+- [GPL-3.0 许可证](LICENSE)
+- [第三方与资源版权声明](docs/第三方声明.txt)
+- [更新日志](CHANGELOG.md)
+- [使用说明](docs/README.txt)
+
+本软件不是 GitHub、Git、Microsoft 或 DeepSeek 的官方产品，与这些权利人不存在隶属或背书关系。

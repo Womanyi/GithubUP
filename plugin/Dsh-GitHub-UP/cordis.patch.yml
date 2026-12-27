@@ -1,0 +1,8 @@
+# Dsh-GitHub-UP bundle patch：把本扩展的 Host 插件行插入 profile 插件树。
+# 只在 GithubUP 的「连接」页启用后才会被写进当前 profile 的启用列表。
+# 扩展自己的配置（GithubUP.exe 路径、回环端口、配对口令）由 GithubUP 写入
+# %AppData%\GithubUP\extension.json；这里不保存任何秘密，也不改写 cordis.patch.yml。
+- insert:
+    - id: dsh-github-up
+      name: "@local/dsh-github-up"
+      config: {}

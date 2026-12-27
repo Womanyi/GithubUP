@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Dsh-GitHub-UP",
+    "description": "通过本机 GithubUP 直接上传文件、文件夹或两者混合到 GitHub，也支持仓库同步和 Release 附件。默认新建公开仓库；调用即上传，不再二次确认；GitHub 令牌只保存在 GithubUP 里。",
+    "detail": "docs/DETAIL.md"
+  }
+}

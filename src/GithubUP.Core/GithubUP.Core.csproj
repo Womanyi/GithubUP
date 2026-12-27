@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <LangVersion>12</LangVersion>
+    <AssemblyName>GithubUP.Core</AssemblyName>
+    <RootNamespace>GithubUP.Core</RootNamespace>
+    <Version>0.1.0</Version>
+    <Authors>ManYi（LuLu）</Authors>
+    <Company>ManYi（LuLu）</Company>
+    <Product>GithubUP</Product>
+    <Description>GithubUP 核心库：账号、规划、Git、GitHub API、本机回环与扩展登记</Description>
+    <Copyright>Copyright (c) 2026 ManYi（LuLu）</Copyright>
+    <PackageLicenseExpression>GPL-3.0-or-later</PackageLicenseExpression>
+  </PropertyGroup>
+</Project>

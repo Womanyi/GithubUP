@@ -1,0 +1,40 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <LangVersion>12</LangVersion>
+    <AssemblyName>GithubUP</AssemblyName>
+    <RootNamespace>GithubUP.App</RootNamespace>
+    <ApplicationIcon>Resources\app.ico</ApplicationIcon>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <Version>0.1.0</Version>
+    <FileVersion>0.1.0.0</FileVersion>
+    <AssemblyVersion>0.1.0.0</AssemblyVersion>
+    <Authors>ManYi（LuLu）</Authors>
+    <Company>ManYi（LuLu）</Company>
+    <Product>GithubUP</Product>
+    <Title>GithubUP · GitHub 上传工具</Title>
+    <Description>GithubUP · 把文件、文件夹与 Release 附件上传到 GitHub，也可以从 DeepSeek Harness 直接上传。</Description>
+    <Copyright>Copyright (c) 2026 ManYi（LuLu）</Copyright>
+    <PackageLicenseExpression>GPL-3.0-or-later</PackageLicenseExpression>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <!-- 最终发布为框架依赖版：不包含 .NET 运行时，目标电脑需要 .NET 8 Desktop Runtime (x64)。 -->
+    <SelfContained>false</SelfContained>
+    <PublishSingleFile>false</PublishSingleFile>
+    <SatelliteResourceLanguages>zh-Hans</SatelliteResourceLanguages>
+    <NoWarn>$(NoWarn);CS8600;CS8602;CS8604</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\GithubUP.Core\GithubUP.Core.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <Using Include="System.IO" />
+  </ItemGroup>
+  <ItemGroup>
+    <Resource Include="Resources\app.ico" />
+    <Resource Include="Resources\app-icon.png" />
+  </ItemGroup>
+</Project>

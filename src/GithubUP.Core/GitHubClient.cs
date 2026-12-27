@@ -1,0 +1,432 @@
+using System.Buffers;
+using System.Net;
+using System.Net.Http.Headers;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace GithubUP.Core;
+
+public sealed class GitHubUser
+{
+    [JsonPropertyName("login")] public string Login { get; set; } = string.Empty;
+    [JsonPropertyName("name")] public string? Name { get; set; }
+    [JsonPropertyName("html_url")] public string HtmlUrl { get; set; } = string.Empty;
+}
+
+public sealed class GitHubRepo
+{
+    [JsonPropertyName("id")] public long Id { get; set; }
+    [JsonPropertyName("name")] public string Name { get; set; } = string.Empty;
+    [JsonPropertyName("full_name")] public string FullName { get; set; } = string.Empty;
+    [JsonPropertyName("html_url")] public string HtmlUrl { get; set; } = string.Empty;
+    [JsonPropertyName("private")] public bool Private { get; set; }
+    [JsonPropertyName("default_branch")] public string DefaultBranch { get; set; } = "main";
+    [JsonPropertyName("owner")] public GitHubOwner? Owner { get; set; }
+}
+
+public sealed class GitHubOwner
+{
+    [JsonPropertyName("login")] public string Login { get; set; } = string.Empty;
+    [JsonPropertyName("type")] public string Type { get; set; } = string.Empty;
+}
+
+public sealed class GitHubRelease
+{
+    [JsonPropertyName("id")] public long Id { get; set; }
+    [JsonPropertyName("tag_name")] public string TagName { get; set; } = string.Empty;
+    [JsonPropertyName("name")] public string? Name { get; set; }
+    [JsonPropertyName("html_url")] public string HtmlUrl { get; set; } = string.Empty;
+    [JsonPropertyName("upload_url")] public string UploadUrl { get; set; } = string.Empty;
+    [JsonPropertyName("assets_url")] public string AssetsUrl { get; set; } = string.Empty;
+}
+
+public sealed class GitHubAsset
+{
+    [JsonPropertyName("id")] public long Id { get; set; }
+    [JsonPropertyName("name")] public string Name { get; set; } = string.Empty;
+    [JsonPropertyName("size")] public long Size { get; set; }
+    [JsonPropertyName("browser_download_url")] public string? BrowserDownloadUrl { get; set; }
+}
+
+public interface IGitHubApi
+{
+    Task<GitHubUser> GetUserAsync(string token, CancellationToken ct);
+    Task<GitHubRepo?> GetRepoAsync(string token, string owner, string repo, CancellationToken ct);
+    Task<GitHubRepo> CreateRepoAsync(string token, string owner, string name, bool isPrivate, bool ownerIsOrganization, CancellationToken ct);
+    Task<bool> CanCreateInOrganizationAsync(string token, string organization, CancellationToken ct);
+    Task<bool> BranchExistsAsync(string token, string owner, string repo, string branch, CancellationToken ct);
+    Task<GitHubRelease?> GetReleaseByTagAsync(string token, string owner, string repo, string tag, CancellationToken ct);
+    Task<GitHubRelease> CreateReleaseAsync(string token, string owner, string repo, string tag, CancellationToken ct);
+    Task<List<GitHubAsset>> ListReleaseAssetsAsync(string token, string owner, string repo, long releaseId, CancellationToken ct);
+    Task DeleteReleaseAssetAsync(string token, string owner, string repo, long assetId, CancellationToken ct);
+    Task<GitHubAsset> UploadReleaseAssetAsync(string token, string owner, string repo, long releaseId, string filePath, string assetName, Action<long>? onProgress, CancellationToken ct);
+}
+
+/// <summary>GitHub REST 客户端：建仓库、查分支、Release 与分块流式上传。日志里绝不出现令牌。</summary>
+public sealed class GitHubClient : IGitHubApi, IDisposable
+{
+    private readonly HttpClient _http;
+    private readonly string _apiBase;
+    private readonly string _uploadBase;
+    private readonly string _userAgent;
+    private readonly bool _ownedByFactory;
+
+    public GitHubClient(HttpClient http, string apiBase = "https://api.github.com", string? uploadBase = null, string userAgent = "GithubUP/" + AppPaths.Version)
+    {
+        _http = http;
+        _apiBase = apiBase.TrimEnd('/');
+        _uploadBase = (uploadBase ?? "https://uploads.github.com").TrimEnd('/');
+        _userAgent = userAgent;
+        _ownedByFactory = false;
+    }
+
+    public static GitHubClient Create(AppSettings settings, string? apiBase = null, string? uploadBase = null)
+    {
+        var handler = new HttpClientHandler { AutomaticDecompression = DecompressionMethods.All };
+        switch (settings.ProxyMode)
+        {
+            case "none":
+                handler.UseProxy = false;
+                break;
+            case "manual":
+                if (!Uri.TryCreate(settings.ProxyUrl, UriKind.Absolute, out var proxyUri))
+                {
+                    throw new UploadException("settings", "手动代理地址无效，请到「设置」页填写形如 http://127.0.0.1:7890 的地址。");
+                }
+
+                handler.UseProxy = true;
+                handler.Proxy = new WebProxy(proxyUri);
+                break;
+            default:
+                handler.UseProxy = true;
+                break;
+        }
+
+        var http = new HttpClient(handler, disposeHandler: true) { Timeout = Timeout.InfiniteTimeSpan };
+        http.DefaultRequestHeaders.UserAgent.ParseAdd("GithubUP/" + AppPaths.Version);
+        return new GitHubClient(
+            http,
+            apiBase ?? Environment.GetEnvironmentVariable("GITHUBUP_API_BASE") ?? "https://api.github.com",
+            uploadBase ?? Environment.GetEnvironmentVariable("GITHUBUP_UPLOAD_BASE") ?? "https://uploads.github.com",
+            "GithubUP/" + AppPaths.Version,
+            ownsHttp: true);
+    }
+
+    private GitHubClient(HttpClient http, string apiBase, string uploadBase, string userAgent, bool ownsHttp)
+    {
+        _http = http;
+        _apiBase = apiBase;
+        _uploadBase = uploadBase;
+        _userAgent = userAgent;
+        _ownedByFactory = ownsHttp;
+    }
+
+    public void Dispose()
+    {
+        if (_ownedByFactory)
+        {
+            _http.Dispose();
+        }
+    }
+
+    public async Task<GitHubUser> GetUserAsync(string token, CancellationToken ct)
+    {
+        using var doc = await SendJsonAsync(HttpMethod.Get, "/user", token, null, ct, HttpStatusCode.OK).ConfigureAwait(false);
+        return doc.RootElement.Deserialize<GitHubUser>(JsonOpts) ?? throw new UploadException("api", "GitHub 返回了无法解析的用户信息。");
+    }
+
+    public async Task<GitHubRepo?> GetRepoAsync(string token, string owner, string repo, CancellationToken ct)
+    {
+        var (status, doc) = await SendJsonAllowAsync(HttpMethod.Get, $"/repos/{E(owner)}/{E(repo)}", token, null, ct, HttpStatusCode.OK, HttpStatusCode.NotFound).ConfigureAwait(false);
+        if (status == HttpStatusCode.NotFound)
+        {
+            return null;
+        }
+
+        return doc!.RootElement.Deserialize<GitHubRepo>(JsonOpts);
+    }
+
+    public async Task<GitHubRepo> CreateRepoAsync(string token, string owner, string name, bool isPrivate, bool ownerIsOrganization, CancellationToken ct)
+    {
+        var body = new Dictionary<string, object?>
+        {
+            ["name"] = name,
+            ["private"] = isPrivate,
+            ["auto_init"] = false,
+            ["description"] = "Created by GithubUP",
+            ["has_issues"] = true,
+        };
+        var path = ownerIsOrganization ? $"/orgs/{E(owner)}/repos" : "/user/repos";
+        try
+        {
+            using var doc = await SendJsonAsync(HttpMethod.Post, path, token, body, ct, HttpStatusCode.Created).ConfigureAwait(false);
+            return doc.RootElement.Deserialize<GitHubRepo>(JsonOpts) ?? throw new UploadException("api", "GitHub 返回了无法解析的仓库信息。");
+        }
+        catch (UploadException ex) when (ex.Code == "validation" && ex.Message.Contains("already exists", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new UploadException("repo_conflict", "仓库已存在，但当前令牌无权访问它（或名称已被占用）。请检查所有者、仓库名与令牌权限。", ex.Detail);
+        }
+    }
+
+    public async Task<bool> CanCreateInOrganizationAsync(string token, string organization, CancellationToken ct)
+    {
+        try
+        {
+            using var doc = await SendJsonAsync(HttpMethod.Get, $"/user/memberships/orgs/{E(organization)}", token, null, ct, HttpStatusCode.OK).ConfigureAwait(false);
+            var root = doc.RootElement;
+            var role = root.TryGetProperty("role", out var r) ? r.GetString() : null;
+            var state = root.TryGetProperty("state", out var s) ? s.GetString() : null;
+            return string.Equals(role, "admin", StringComparison.OrdinalIgnoreCase) && string.Equals(state, "active", StringComparison.OrdinalIgnoreCase);
+        }
+        catch (UploadException ex) when (ex.Code == "not_found" || ex.Code == "permission")
+        {
+            return false;
+        }
+    }
+
+    public async Task<bool> BranchExistsAsync(string token, string owner, string repo, string branch, CancellationToken ct)
+    {
+        var (status, _) = await SendJsonAllowAsync(HttpMethod.Get, $"/repos/{E(owner)}/{E(repo)}/branches/{Uri.EscapeDataString(branch)}", token, null, ct, HttpStatusCode.OK, HttpStatusCode.NotFound).ConfigureAwait(false);
+        return status == HttpStatusCode.OK;
+    }
+
+    public async Task<GitHubRelease?> GetReleaseByTagAsync(string token, string owner, string repo, string tag, CancellationToken ct)
+    {
+        var (status, doc) = await SendJsonAllowAsync(HttpMethod.Get, $"/repos/{E(owner)}/{E(repo)}/releases/tags/{Uri.EscapeDataString(tag)}", token, null, ct, HttpStatusCode.OK, HttpStatusCode.NotFound).ConfigureAwait(false);
+        return status == HttpStatusCode.NotFound ? null : doc!.RootElement.Deserialize<GitHubRelease>(JsonOpts);
+    }
+
+    public async Task<GitHubRelease> CreateReleaseAsync(string token, string owner, string repo, string tag, CancellationToken ct)
+    {
+        var body = new Dictionary<string, object?>
+        {
+            ["tag_name"] = tag,
+            ["name"] = tag,
+            ["body"] = string.Empty,
+            ["draft"] = false,
+            ["prerelease"] = false,
+        };
+        using var doc = await SendJsonAsync(HttpMethod.Post, $"/repos/{E(owner)}/{E(repo)}/releases", token, body, ct, HttpStatusCode.Created).ConfigureAwait(false);
+        return doc.RootElement.Deserialize<GitHubRelease>(JsonOpts) ?? throw new UploadException("api", "GitHub 返回了无法解析的 Release 信息。");
+    }
+
+    public async Task<List<GitHubAsset>> ListReleaseAssetsAsync(string token, string owner, string repo, long releaseId, CancellationToken ct)
+    {
+        var all = new List<GitHubAsset>();
+        for (var page = 1; page <= 100; page++)
+        {
+            using var doc = await SendJsonAsync(HttpMethod.Get, $"/repos/{E(owner)}/{E(repo)}/releases/{releaseId}/assets?per_page=100&page={page}", token, null, ct, HttpStatusCode.OK).ConfigureAwait(false);
+            var items = doc.RootElement.Deserialize<List<GitHubAsset>>(JsonOpts) ?? new List<GitHubAsset>();
+            all.AddRange(items);
+            if (items.Count < 100)
+            {
+                break;
+            }
+        }
+
+        return all;
+    }
+
+    public async Task DeleteReleaseAssetAsync(string token, string owner, string repo, long assetId, CancellationToken ct)
+    {
+        await SendJsonAllowAsync(HttpMethod.Delete, $"/repos/{E(owner)}/{E(repo)}/releases/assets/{assetId}", token, null, ct, HttpStatusCode.NoContent, HttpStatusCode.NotFound).ConfigureAwait(false);
+    }
+
+    public async Task<GitHubAsset> UploadReleaseAssetAsync(string token, string owner, string repo, long releaseId, string filePath, string assetName, Action<long>? onProgress, CancellationToken ct)
+    {
+        var url = $"{_uploadBase}/repos/{E(owner)}/{E(repo)}/releases/{releaseId}/assets?name={Uri.EscapeDataString(assetName)}";
+        using var request = new HttpRequestMessage(HttpMethod.Post, url);
+        AddHeaders(request, token);
+        using var content = new FileProgressContent(filePath, onProgress);
+        request.Content = content;
+        using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+        var text = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+        if (!response.IsSuccessStatusCode)
+        {
+            throw MapError(response.StatusCode, text, response.Headers, response.Content.Headers);
+        }
+
+        using var doc = JsonDocument.Parse(text);
+        return doc.RootElement.Deserialize<GitHubAsset>(JsonOpts) ?? throw new UploadException("api", "GitHub 返回了无法解析的附件信息。");
+    }
+
+    private static readonly JsonSerializerOptions JsonOpts = new(JsonSerializerDefaults.Web) { PropertyNameCaseInsensitive = true };
+
+    private void AddHeaders(HttpRequestMessage request, string token)
+    {
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        request.Headers.Accept.ParseAdd("application/vnd.github+json");
+        request.Headers.UserAgent.ParseAdd(_userAgent);
+        request.Headers.TryAddWithoutValidation("X-GitHub-Api-Version", "2022-11-28");
+        request.Headers.ExpectContinue = false;
+    }
+
+    private async Task<JsonDocument> SendJsonAsync(HttpMethod method, string path, string token, object? body, CancellationToken ct, HttpStatusCode expected)
+    {
+        var (status, doc) = await SendJsonAllowAsync(method, path, token, body, ct, expected).ConfigureAwait(false);
+        return doc!;
+    }
+
+    private async Task<(HttpStatusCode Status, JsonDocument? Doc)> SendJsonAllowAsync(HttpMethod method, string path, string token, object? body, CancellationToken ct, params HttpStatusCode[] allowed)
+    {
+        var url = path.StartsWith("http", StringComparison.OrdinalIgnoreCase) ? path : _apiBase + path;
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(TimeSpan.FromSeconds(45));
+        using var request = new HttpRequestMessage(method, url);
+        AddHeaders(request, token);
+        if (body is not null)
+        {
+            request.Content = new StringContent(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json");
+        }
+
+        HttpResponseMessage response;
+        try
+        {
+            response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            throw new UploadException("network", "连接 GitHub 超时，请检查网络或代理设置后重试。");
+        }
+        catch (HttpRequestException ex)
+        {
+            throw new UploadException("network", "无法连接 GitHub：" + ex.Message + " 请检查网络或代理设置。");
+        }
+
+        using (response)
+        {
+            var text = await response.Content.ReadAsStringAsync(timeout.Token).ConfigureAwait(false);
+            if (allowed.Contains(response.StatusCode))
+            {
+                if (string.IsNullOrWhiteSpace(text))
+                {
+                    return (response.StatusCode, null);
+                }
+
+                try
+                {
+                    return (response.StatusCode, JsonDocument.Parse(text));
+                }
+                catch (JsonException)
+                {
+                    throw new UploadException("api", "GitHub 返回了意外的内容。", text);
+                }
+            }
+
+            throw MapError(response.StatusCode, text, response.Headers, response.Content.Headers);
+        }
+    }
+
+    private static UploadException MapError(HttpStatusCode status, string body, HttpResponseHeaders headers, HttpContentHeaders contentHeaders)
+    {
+        string message = string.Empty;
+        string? details = null;
+        try
+        {
+            using var doc = JsonDocument.Parse(body);
+            if (doc.RootElement.TryGetProperty("message", out var m))
+            {
+                message = m.GetString() ?? string.Empty;
+            }
+
+            if (doc.RootElement.TryGetProperty("errors", out var errors))
+            {
+                details = errors.GetRawText();
+            }
+        }
+        catch (JsonException)
+        {
+        }
+
+        var detail = string.IsNullOrEmpty(details) ? message : message + " " + details;
+        var raw = body.Length > 4000 ? body[..4000] : body;
+
+        if (status == HttpStatusCode.Unauthorized)
+        {
+            return new UploadException("auth", "GitHub 令牌无效或已过期（401）。请到「账号」页更新令牌并测试连接。", raw);
+        }
+
+        if (status == HttpStatusCode.Forbidden)
+        {
+            if (headers.TryGetValues("x-ratelimit-remaining", out var remaining) && remaining.FirstOrDefault() == "0")
+            {
+                return new UploadException("rate_limit", "已触发 GitHub API 速率限制，请稍后再试。", raw);
+            }
+
+            return new UploadException("permission", "令牌权限不足（403）：" + (string.IsNullOrEmpty(message) ? "需要目标仓库的写入权限；创建仓库还需要 Administration 或相应的组织权限。" : message), raw);
+        }
+
+        if (status == HttpStatusCode.NotFound)
+        {
+            if (message.Contains("Not Found", StringComparison.OrdinalIgnoreCase) || message.Length == 0)
+            {
+                return new UploadException("not_found", "GitHub 找不到目标（404）。可能是仓库不存在、令牌无权访问该私有仓库，或该功能需要更细的权限。", raw);
+            }
+
+            return new UploadException("not_found", "GitHub 找不到目标（404）：" + message, raw);
+        }
+
+        if (status == HttpStatusCode.UnprocessableEntity)
+        {
+            return new UploadException("validation", "GitHub 拒绝了请求（422）：" + message + (string.IsNullOrEmpty(details) ? string.Empty : " " + details), raw);
+        }
+
+        if ((int)status == 429)
+        {
+            return new UploadException("rate_limit", "GitHub 请求过于频繁（429），请稍后再试。", raw);
+        }
+
+        return new UploadException("api", $"GitHub 返回错误（{(int)status}）：{message}", raw);
+    }
+
+    private static string E(string segment) => Uri.EscapeDataString(segment);
+
+    private sealed class FileProgressContent : HttpContent
+    {
+        private readonly string _path;
+        private readonly Action<long>? _onProgress;
+        private readonly long _length;
+
+        public FileProgressContent(string path, Action<long>? onProgress)
+        {
+            _path = path;
+            _onProgress = onProgress;
+            _length = new FileInfo(path).Length;
+            Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
+            Headers.ContentLength = _length;
+        }
+
+        protected override async Task SerializeToStreamAsync(Stream stream, TransportContext? context)
+        {
+            await SerializeToStreamAsync(stream, context, CancellationToken.None).ConfigureAwait(false);
+        }
+
+        protected override async Task SerializeToStreamAsync(Stream stream, TransportContext? context, CancellationToken ct)
+        {
+            await using var fs = new FileStream(_path, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, useAsync: true);
+            var buffer = ArrayPool<byte>.Shared.Rent(81920);
+            try
+            {
+                long total = 0;
+                int read;
+                while ((read = await fs.ReadAsync(buffer.AsMemory(0, 81920), ct).ConfigureAwait(false)) > 0)
+                {
+                    await stream.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
+                    total += read;
+                    _onProgress?.Invoke(total);
+                }
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(buffer);
+            }
+        }
+
+        protected override bool TryComputeLength(out long length)
+        {
+            length = _length;
+            return true;
+        }
+    }
+}
