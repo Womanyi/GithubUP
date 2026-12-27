@@ -22,10 +22,10 @@ export const inject = ['tools']
 
 const DESCRIPTION = [
   'GithubUP 统一工具：既能上传本机文件/文件夹，也能访问、浏览、编辑指定 GitHub 仓库，管理分支与 Release；全部由本机 GithubUP 执行。调用即执行，不会在工具内部再次确认。',
-  '一、上传（省略 action 或 action=upload）：mode=quick 提交到指定分支，仓库不存在时创建（省略 visibility 或 public 为公开，显式 private 才是私人）；mode=sync 在本地已有 Git 仓库里提交并 push（分歧时停止，绝不强推）；mode=release 把文件作为 Release 附件上传，文件夹默认先打成一个 .zip，设置 mergeFolders=false 改为非合并传输——文件夹内每个文件作为独立附件上传，附件名用 __ 表示目录层级（如 发布包__bin__app.exe）；Release 附件超过 2GB 时自动用内置 7-Zip 打成每卷上限 2000MB（2000 MiB）的仅存储（-mx=0）7z 分卷 原附件名.7z.001、.002… 再逐个上传，同名冲突时整组一起改名或覆盖，tag 没有 Release 时自动创建。paths 必须是本机绝对路径，文件/文件夹/混合均可，sync 只接受一个 Git 仓库目录。quick/sync 遇到超过 100 MiB（至 2GB）的文件会在 GithubUP 设置允许时自动使用 Git LFS（占用账号 LFS 额度）；repo.upload 同样支持 Git LFS。',
+  '一、上传（省略 action 或 action=upload）：mode=quick 提交到指定分支，仓库不存在时创建（省略 visibility 或 public 为公开，显式 private 才是私人）；mode=sync 在本地已有 Git 仓库里提交并 push（分歧时停止，绝不强推）；mode=release 把文件作为 Release 附件上传——文件夹不压缩、不打包，里面的每个文件各自作为独立附件保留原格式上传，附件名用 __ 表示目录层级（如 发布包__bin__app.exe）；只有单个文件超过 2GB 时才自动用内置 7-Zip 打成每卷上限 2000MB（2000 MiB）的仅存储（-mx=0）7z 分卷 原附件名.7z.001、.002… 再逐个上传，同名冲突时整组一起改名或覆盖，tag 没有 Release 时自动创建。paths 必须是本机绝对路径，文件/文件夹/混合均可，sync 只接受一个 Git 仓库目录。quick/sync 遇到超过 100 MiB（至 2GB）的文件会在 GithubUP 设置允许时自动使用 Git LFS（占用账号 LFS 额度）；repo.upload 同样支持 Git LFS。文件夹上传到 Git 时始终保留原目录结构与原文件，不压缩、不打包。',
   '二、访问与编辑仓库（action 指定，调用即生效）：repo.get 访问仓库并返回仓库信息、分支列表与文件树；repo.update 修改 description/homepage/visibility(public|private)/archived；repo.delete 删除整个仓库（必须 confirm=true，不可恢复）；repo.upload 把本机文件/文件夹（paths）一次提交上传到指定分支的目标目录 path（空为根目录；文件夹保留自己的名字，空目录生成 .gitkeep，整次上传只有一个提交；超过 100 MiB 的文件 ≤2GB 时自动走 Git LFS 上传对象并提交指针文件与 .gitattributes，需账号 LFS 额度；覆盖同名远程文件前请先用 repo.get 核对）；file.read 读取文件；file.write 新建或更新 UTF-8 文本文件（新建省略 sha，更新必须传当前 sha；content 为完整新内容；可用 branch 指定分支，默认仓库默认分支）；file.delete 删除文件（需要 path、sha、branch 可选）；branch.create 从 from 分支（默认默认分支）创建 branch；branch.delete 删除非默认分支。',
   '三、Release 管理：release.list 列出 Releases 与附件；release.create 新建（tag、name、body、draft、prerelease）；release.update 修改（releaseId 必填，可改 tag/name/body/draft/prerelease）；release.delete 删除 Release（releaseId 且 confirm=true；不会删除 git tag）；release.delete_asset 删除单个附件（assetId 且 confirm=true）；上传附件用 mode=release。',
-  '限制：不允许强推；普通 Git 与 Git LFS 上传拒绝单文件超过 100 MiB（104,857,600 字节，恰好 100 MiB 允许），超过 100 MiB 至 2GB 在开启 Git LFS 时自动走 LFS（需账号 LFS 额度，额度不足会明确失败），超过 2GB 请改用 Release；Release 附件超过 2GB 自动转为每卷 2000MB 的仅存储 7z 分卷上传（仅存储不减小总大小，还原需要 7-Zip 或兼容工具）；疑似密钥文件名会被拒绝或需确认；图形编辑只支持 UTF-8 文本且单文件约 1MB 以内。仓库页下载文件/文件夹请在 GithubUP 图形界面操作。GitHub 管理/删除类操作需要令牌具备相应权限（如 Administration 写权限或 delete_repo 范围），权限不足会原样返回原因。',
+  '限制：不允许强推；普通 Git 与 Git LFS 上传拒绝单文件超过 100 MiB（104,857,600 字节，恰好 100 MiB 允许），超过 100 MiB 至 2GB 在开启 Git LFS 时自动走 LFS（需账号 LFS 额度，额度不足会明确失败），超过 2GB 的单个文件请改用 Release；Release 只有单个文件超过 2GB 时才自动转为每卷 2000MB 的仅存储 7z 分卷上传，文件夹不会被压缩或按总大小分卷（仅存储不减小总大小，还原需要 7-Zip 或兼容工具）；疑似密钥文件名会被拒绝或需确认；图形编辑只支持 UTF-8 文本且单文件约 1MB 以内。仓库页下载文件/文件夹请在 GithubUP 图形界面操作。GitHub 管理/删除类操作需要令牌具备相应权限（如 Administration 写权限或 delete_repo 范围），权限不足会原样返回原因。',
   'GitHub Token 只在 GithubUP 里，不在工具参数里，也不要向本工具提供令牌。',
 ].join('')
 
@@ -83,7 +83,6 @@ const PARAMETERS = {
     archived: { type: 'boolean', description: 'repo.update 是否归档/取消归档仓库。' },
     draft: { type: 'boolean', description: 'release.create / release.update 是否草稿。' },
     prerelease: { type: 'boolean', description: 'release.create / release.update 是否预发布。' },
-    mergeFolders: { type: 'boolean', description: 'mode=release 专用：省略或 true 时把文件夹合并为单个 .zip 附件；false 为非合并传输，文件夹内每个文件作为独立附件上传（附件名用 __ 表示目录层级）。' },
     releaseId: { type: 'number', description: 'release.update / release.delete 的 Release 数字编号（release.list 返回）。' },
     assetId: { type: 'number', description: 'release.delete_asset 的附件数字编号（release.list 返回）。' },
     confirm: { type: 'boolean', description: 'repo.delete、release.delete、release.delete_asset 必须显式传 true，表示已确认这是不可恢复的删除操作。' },
@@ -235,7 +234,6 @@ function validateArgs(args) {
   if (action === 'upload') {
     if (!['quick', 'sync', 'release'].includes(args.mode)) return '上传时 mode 必须是 quick、sync 或 release。'
     if (!Array.isArray(args.paths) || args.paths.length === 0 || args.paths.some((p) => typeof p !== 'string' || p.trim() === '')) return '上传时 paths 必须是一个或多个本机绝对路径。'
-    if (args.mergeFolders !== undefined && typeof args.mergeFolders !== 'boolean') return 'mergeFolders 必须是布尔值（true=文件夹合并为 zip，false=非合并逐个文件上传）。'
     return null
   }
   if (action === 'file.read' || action === 'file.write' || action === 'file.delete') {
@@ -310,7 +308,6 @@ async function execute(args, exec) {
   if (typeof args.message === 'string' && args.message.trim() !== '') body.message = args.message.trim()
   if (args.visibility === 'private') body.visibility = 'private'
   else if (args.visibility === 'public') body.visibility = 'public'
-  if (typeof args.mergeFolders === 'boolean') body.mergeFolders = args.mergeFolders
 
   let taskId
   try {

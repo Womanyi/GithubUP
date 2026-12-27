@@ -17,7 +17,7 @@ internal static class UnitTests
         add("规划器：重名冲突不覆盖", PlannerConflicts);
         add("规划器：超过大小上限、只有被忽略的内容、敏感文件名", PlannerLimits);
         add("上传上限边界：恰好 100 MiB 允许，超出 1 字节拒绝", PlannerBoundary);
-        add("规划器：Release 模式文件夹成为单个 zip 资产", PlannerRelease);
+        add("规划器：Release 模式不压缩文件夹，逐个原文件作为附件、空目录跳过、散文件原名", PlannerRelease);
         add("规划器：禁止选择本程序数据目录，嵌套时自动排除", PlannerDataDir);
         add("DPAPI 与账号：加密落盘、只暴露后四位、默认账号切换", AccountsVault);
         add("设置与历史：默认公开、历史最多 20 条", SettingsAndHistory);
@@ -25,7 +25,8 @@ internal static class UnitTests
         add("GitHub API：Release 上传带真实 Content-Length 与进度", GitHubReleaseUpload);
         add("GitHub API：流式 base64 blob 上传（分块对齐、精确 Content-Length、进度与内容一致）", GitHubBlobStreaming);
         add("规划器：超过阈值进入 Git LFS、超过 2GB 拒绝、关闭 LFS 时拒绝", PlannerLfs);
-        add("规划器：Release 非合并传输逐个文件成为附件、忽略与重名冲突", PlannerReleaseNonMerged);
+        add("规划器：Git 上传只有单个文件超过分卷阈值才进入 LargeFilesForSplit，其余走 LFS 或原样", PlannerGitSplit);
+        add("规划器：Release 文件夹展开为原文件附件、忽略规则与附件重名冲突", PlannerReleaseNonMerged);
         add("GitHub API：Git LFS Batch 请求与上传对象（认证、头、进度、权限错误映射）", GitHubLfsClient);
         add("分卷服务：超过阈值生成仅存储 7z 分卷（Method=Copy、每卷上限、连续命名、可还原）", SplitArchiveStoreOnly);
         add("GitHub API：下载仓库文件（raw blob）与 Git LFS 下载对象", GitHubDownloadClient);
@@ -201,7 +202,7 @@ internal static class UnitTests
         return Task.CompletedTask;
     }
 
-    private static Task PlannerRelease()
+    private static async Task PlannerRelease()
     {
         var root = NewDir("planner-release");
         var folder = Path.Combine(root, "发布包");
@@ -216,13 +217,15 @@ internal static class UnitTests
             Paths = new List<string> { folder, exe },
         });
         Check.True(plan.Errors.Count == 0, "不应有错误：" + string.Join("；", plan.Errors));
-        Check.Equal(2, plan.Assets.Count, "一个文件夹 zip + 一个文件");
-        var zipAsset = plan.Assets.Single(a => a.IsFolder);
-        Check.Equal("发布包.zip", zipAsset.AssetName, "文件夹成为单个 zip 资产");
-        Check.Equal(2, zipAsset.Files.Count, "zip 包含 2 个未忽略文件");
-        Check.True(zipAsset.Files.All(f => f.RelativePath.StartsWith("发布包/")), "zip 内保留文件夹顶层目录名");
+        Check.Equal(3, plan.Assets.Count, "文件夹内 2 个未忽略文件各自作为附件 + 1 个散文件");
+        Check.True(plan.Assets.All(a => !a.IsFolder), "不再生成文件夹打包（zip）资产");
+        Check.True(plan.Assets.All(a => a.Files.Count == 1), "每个附件只对应一个原始文件");
+        var names = plan.Assets.Select(a => a.AssetName).OrderBy(n => n, StringComparer.Ordinal).ToList();
+        Check.True(names.SequenceEqual(new[] { "发布包__主程序.exe", "发布包__文档__readme.txt", "独立文件.7z" }.OrderBy(n => n, StringComparer.Ordinal)), "附件名保留 __ 层级与原扩展名：" + string.Join(",", names));
+        Check.True(!names.Any(n => n.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)), "Release 模式绝不生成 zip 附件");
+        Check.Equal("MZ", await File.ReadAllTextAsync(plan.Assets.Single(a => a.AssetName == "发布包__主程序.exe").SourcePath), "附件源路径指向原始文件（原格式、原字节）");
         Check.Equal(1, plan.IgnoredCount, "文件夹内 bin/ 被忽略");
-        Check.True(plan.Assets.Any(a => !a.IsFolder && a.AssetName == "独立文件.7z"), "散落文件按原名成为资产");
+        Check.True(plan.Assets.Any(a => a.AssetName == "独立文件.7z"), "散落文件按原名成为资产（即使原本就是 .7z 也不二次打包）");
         var emptyOnly = Path.Combine(root, "只有空目录");
         Directory.CreateDirectory(Path.Combine(emptyOnly, "内部"));
         var emptyPlan = new UploadPlanner(new IgnoreMatcher(string.Empty)).Plan(new TaskRequest { Mode = UploadMode.Release, Paths = new List<string> { emptyOnly } });
@@ -231,8 +234,8 @@ internal static class UnitTests
         Program.WriteUtf8(Path.Combine(folderWithEmpty, "a.txt"), "a");
         Directory.CreateDirectory(Path.Combine(folderWithEmpty, "空"));
         var withEmpty = new UploadPlanner(new IgnoreMatcher(string.Empty)).Plan(new TaskRequest { Mode = UploadMode.Release, Paths = new List<string> { folderWithEmpty } });
-        Check.True(withEmpty.Assets.Single().EmptyDirs.Contains("带空目录/空/"), "zip 保留空目录条目");
-        return Task.CompletedTask;
+        Check.True(withEmpty.Assets.Count == 1 && withEmpty.Assets[0].AssetName == "带空目录__a.txt", "文件夹内只有真实文件成为附件，空目录不会生成 zip 或附件");
+        Check.Equal("a", await File.ReadAllTextAsync(withEmpty.Assets[0].SourcePath), "文件内容保持原样");
     }
 
     private static Task PlannerBoundary()
@@ -436,7 +439,7 @@ internal static class UnitTests
         var handler = new FakeHttpHandler();
         handler.Responder = (_, _) => FakeHttpHandler.Json(HttpStatusCode.Created, "{\"sha\":\"bigblobsha\"}");
         using var http = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
-        var client = new GitHubClient(http, "https://api.github.com", "https://uploads.github.com", "GithubUP.Tests/0.4.0");
+        var client = new GitHubClient(http, "https://api.github.com", "https://uploads.github.com", "GithubUP.Tests/0.5.0");
         var progress = new List<long>();
         var sha = await client.CreateBlobFromFileAsync("t", "tester", "demo", file, p => progress.Add(p), CancellationToken.None);
         Check.Equal("bigblobsha", sha, "流式上传返回 blob SHA");
@@ -506,36 +509,63 @@ internal static class UnitTests
         Program.WriteUtf8(Path.Combine(folder, "bin", "debug.pdb"), "ignored");
         var exe = Path.Combine(root, "独立文件.7z");
         Program.WriteUtf8(exe, "7z");
-        var request = new TaskRequest { Mode = UploadMode.Release, Paths = new List<string> { folder, exe }, MergeReleaseFolders = false };
+        var request = new TaskRequest { Mode = UploadMode.Release, Paths = new List<string> { folder, exe } };
         var plan = new UploadPlanner(new IgnoreMatcher(string.Empty)).Plan(request);
-        Check.Equal(0, plan.Errors.Count + plan.Conflicts.Count, "非合并计划有效：" + string.Join("；", plan.Errors.Concat(plan.Conflicts)));
+        Check.Equal(0, plan.Errors.Count + plan.Conflicts.Count, "计划有效：" + string.Join("；", plan.Errors.Concat(plan.Conflicts)));
         Check.Equal(4, plan.Assets.Count, "文件夹内 3 个文件各自成为附件 + 1 个散文件");
-        Check.True(plan.Assets.All(a => !a.IsFolder), "非合并时所有附件都不是文件夹打包资产");
+        Check.True(plan.Assets.All(a => !a.IsFolder), "所有附件都不是文件夹打包资产");
         Check.True(plan.Assets.All(a => a.Files.Count == 1), "每个附件只对应一个原始文件");
         var names = plan.Assets.Select(a => a.AssetName).ToList();
         Check.True(names.Contains("发布包__主程序.exe"), "顶层文件附件名：文件夹__文件名");
         Check.True(names.Contains("发布包__文档__readme.txt"), "嵌套文件附件名用 __ 表示目录层级");
         Check.True(names.Contains("发布包__文档__深层__嵌套.txt"), "多层嵌套附件名");
         Check.True(names.Contains("独立文件.7z"), "散文件保持原名");
-        Check.True(!names.Any(n => n.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)), "非合并时不生成 zip 附件");
+        Check.True(!names.Any(n => n.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)), "不生成 zip 附件");
         Check.Equal(1, plan.IgnoredCount, "沿用忽略规则（bin/ 被忽略）");
         var docAsset = plan.Assets.Single(a => a.AssetName == "发布包__文档__readme.txt");
         Check.Equal("发布包/文档/readme.txt", docAsset.SourcePath.Replace('\\', '/').Replace(root.Replace('\\', '/') + "/", ""), "附件指向真实源文件");
         Check.Equal(2L, docAsset.Size, "单文件附件大小取原文件大小");
 
-        var defaultPlan = new UploadPlanner(new IgnoreMatcher(string.Empty)).Plan(new TaskRequest { Mode = UploadMode.Release, Paths = new List<string> { folder, exe } });
-        Check.True(defaultPlan.Assets.Any(a => a.AssetName == "发布包.zip" && a.IsFolder), "省略 MergeReleaseFolders 时仍生成 zip 资产");
+        // 无论选多少次、是否包含空目录，都只展开为单个原文件；没有“合并为 zip”的开关或默认行为。
+        var repeatPlan = new UploadPlanner(new IgnoreMatcher(string.Empty)).Plan(new TaskRequest { Mode = UploadMode.Release, Paths = new List<string> { folder } });
+        Check.Equal(3, repeatPlan.Assets.Count, "单个文件夹也只产生逐个原文件附件");
+        Check.True(repeatPlan.Assets.All(a => !a.IsFolder && !a.AssetName.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)), "不存在任何 zip 合并资产");
 
         var clash = Path.Combine(root, "重名");
         Program.WriteUtf8(Path.Combine(clash, "a__b.txt"), "1");
         Program.WriteUtf8(Path.Combine(clash, "a", "b.txt"), "2");
-        var clashPlan = new UploadPlanner(new IgnoreMatcher(string.Empty)).Plan(new TaskRequest { Mode = UploadMode.Release, Paths = new List<string> { clash }, MergeReleaseFolders = false });
-        Check.True(clashPlan.Conflicts.Any(c => c.Contains("重名__a__b.txt") && c.Contains("非合并")), "非合并附件名冲突被列出");
+        var clashPlan = new UploadPlanner(new IgnoreMatcher(string.Empty)).Plan(new TaskRequest { Mode = UploadMode.Release, Paths = new List<string> { clash } });
+        Check.True(clashPlan.Conflicts.Any(c => c.Contains("重名__a__b.txt") && c.Contains("Release 附件名")), "附件名冲突被列出（不会自动打包规避）");
 
         var emptyOnly = Path.Combine(root, "只有空目录");
         Directory.CreateDirectory(Path.Combine(emptyOnly, "内部"));
-        var emptyPlan = new UploadPlanner(new IgnoreMatcher(string.Empty)).Plan(new TaskRequest { Mode = UploadMode.Release, Paths = new List<string> { emptyOnly }, MergeReleaseFolders = false });
-        Check.True(emptyPlan.Errors.Any(e => e.Contains("没有可上传的文件")), "非合并时空文件夹没有可上传内容");
+        var emptyPlan = new UploadPlanner(new IgnoreMatcher(string.Empty)).Plan(new TaskRequest { Mode = UploadMode.Release, Paths = new List<string> { emptyOnly } });
+        Check.True(emptyPlan.Errors.Any(e => e.Contains("没有可上传的文件")), "空文件夹没有可上传内容");
+        return Task.CompletedTask;
+    }
+
+    private static Task PlannerGitSplit()
+    {
+        var root = NewDir("planner-git-split");
+        var small = Path.Combine(root, "原样小文件.bin");
+        Program.WriteUtf8(small, "12345");
+        var lfs = Path.Combine(root, "进入LFS.bin");
+        Program.WriteUtf8(lfs, new string('l', 50));
+        var atLimit = Path.Combine(root, "恰好等于上限.bin");
+        Program.WriteUtf8(atLimit, new string('e', 100));
+        var over = Path.Combine(root, "超过单文件上限.bin");
+        Program.WriteUtf8(over, new string('s', 150));
+        var all = new List<string> { small, lfs, atLimit, over };
+        var planner = new UploadPlanner(new IgnoreMatcher(string.Empty), maxFileBytes: 10, maxLfsFileBytes: 100, maxSplitFileBytes: 100);
+        var plan = planner.Plan(new TaskRequest { Mode = UploadMode.Quick, Paths = all });
+        Check.Equal(0, plan.Errors.Count, "超过单文件上限的文件不再报错：" + string.Join("；", plan.Errors));
+        Check.True(plan.LargeFilesForSplit.SequenceEqual(new[] { "超过单文件上限.bin" }), "只有严格超过分卷阈值的单个文件进入分卷：" + string.Join(",", plan.LargeFilesForSplit));
+        Check.True(plan.LargeFilesForLfs.SequenceEqual(new[] { "进入LFS.bin", "恰好等于上限.bin" }), "未超过分卷阈值、超过普通 Git 上限的文件走 LFS（含恰好等于阈值）：" + string.Join(",", plan.LargeFilesForLfs));
+        Check.Equal(0, plan.TooLargeFiles.Count, "没有超限拒绝项");
+        var off = new UploadPlanner(new IgnoreMatcher(string.Empty), maxFileBytes: 10, maxLfsFileBytes: 0, maxSplitFileBytes: 100).Plan(new TaskRequest { Mode = UploadMode.Quick, Paths = new List<string> { over, small } });
+        Check.Equal(0, off.LargeFilesForSplit.Count, "关闭 Git LFS 时不做分卷（分卷无法通过普通 Git 限制）");
+        Check.True(off.TooLargeFiles.SequenceEqual(new[] { "超过单文件上限.bin" }), "关闭 LFS 时超限文件被拒绝");
+        Check.True(off.Errors.Any(e => e.Contains("100 MiB") && e.Contains("Release")), "关闭 LFS 的报错说明限制与 Release 备选");
         return Task.CompletedTask;
     }
 
@@ -567,7 +597,7 @@ internal static class UnitTests
             return FakeHttpHandler.Json(HttpStatusCode.NotFound, "{\"message\":\"Not Found\"}");
         };
         using var http = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
-        var client = new GitHubClient(http, "https://api.github.com", "https://uploads.github.com", "GithubUP.Tests/0.4.0", "https://github.com");
+        var client = new GitHubClient(http, "https://api.github.com", "https://uploads.github.com", "GithubUP.Tests/0.5.0", "https://github.com");
         var token = "ghp_LfsUnitToken1234567890abcdefghij";
         var batch = await client.LfsBatchUploadAsync(token, "tester", "demo", new[] { new LfsObjectSpec { Oid = "abc123", Size = 11 }, new LfsObjectSpec { Oid = "def456", Size = 22 } }, CancellationToken.None);
         Check.Equal("basic", batch.Transfer, "解析 transfer");
@@ -700,7 +730,7 @@ internal static class UnitTests
             return FakeHttpHandler.Json(HttpStatusCode.NotFound, "{\"message\":\"Not Found\"}");
         };
         using var http = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
-        var client = new GitHubClient(http, "https://api.github.com", "https://uploads.github.com", "GithubUP.Tests/0.4.0", "https://github.com");
+        var client = new GitHubClient(http, "https://api.github.com", "https://uploads.github.com", "GithubUP.Tests/0.5.0", "https://github.com");
 
         using var blobOut = new MemoryStream();
         var blobProgress = new List<long>();

@@ -180,13 +180,17 @@ public sealed class RepositoryService
     private readonly SettingsService _settings;
     private readonly Func<AppSettings, IGitHubRepositoryApi> _apiFactory;
     private readonly long _maxInlineFileBytes;
+    private readonly long _maxSplitFileBytes;
+    private readonly string _splitVolumeSize;
 
-    public RepositoryService(AccountService accounts, SettingsService settings, Func<AppSettings, IGitHubRepositoryApi>? apiFactory = null, long maxInlineFileBytes = UploadPlanner.DefaultMaxFileBytes)
+    public RepositoryService(AccountService accounts, SettingsService settings, Func<AppSettings, IGitHubRepositoryApi>? apiFactory = null, long maxInlineFileBytes = UploadPlanner.DefaultMaxFileBytes, long maxSplitFileBytes = UploadPlanner.DefaultMaxLfsFileBytes, string splitVolumeSize = SplitArchiveService.DefaultVolumeSize)
     {
         _accounts = accounts;
         _settings = settings;
         _apiFactory = apiFactory ?? (s => GitHubClient.Create(s));
         _maxInlineFileBytes = maxInlineFileBytes;
+        _maxSplitFileBytes = maxSplitFileBytes > 0 ? maxSplitFileBytes : UploadPlanner.DefaultMaxLfsFileBytes;
+        _splitVolumeSize = string.IsNullOrWhiteSpace(splitVolumeSize) ? SplitArchiveService.DefaultVolumeSize : splitVolumeSize.Trim();
     }
 
     public async Task<RepoSession> OpenAsync(string? accountId, string owner, string repo, string? branch, CancellationToken ct = default)
@@ -830,14 +834,16 @@ public sealed class RepositoryService
         var settings = _settings.Current;
         var dirRaw = (targetDirectory ?? string.Empty).Trim().Trim('/');
         var normalizedDir = dirRaw.Length == 0 ? string.Empty : NormalizeRepoPath(dirRaw);
-        var plan = new UploadPlanner(new IgnoreMatcher(settings.ExtraIgnores), maxFileBytes: _maxInlineFileBytes, maxLfsFileBytes: settings.UseLfsForLargeFiles ? UploadPlanner.DefaultMaxLfsFileBytes : 0).Plan(new TaskRequest
+        var plan = new UploadPlanner(new IgnoreMatcher(settings.ExtraIgnores), maxFileBytes: _maxInlineFileBytes, maxLfsFileBytes: settings.UseLfsForLargeFiles ? UploadPlanner.DefaultMaxLfsFileBytes : 0, maxSplitFileBytes: _maxSplitFileBytes).Plan(new TaskRequest
         {
             Mode = UploadMode.Quick,
             Paths = (localPaths ?? Array.Empty<string>()).ToList(),
         });
         var preview = new RepoUploadPreview { Plan = plan, TargetDirectory = normalizedDir };
         var existing = new HashSet<string>(session.Files.Select(f => f.Path), StringComparer.Ordinal);
-        var targets = plan.Files.Select(f => RepositoryTree.Combine(normalizedDir, f.RelativePath)).ToList();
+        var splitRels = new HashSet<string>(plan.LargeFilesForSplit, StringComparer.Ordinal);
+        // 需要分卷的超大单文件不在目标位置保留原文件，而是在上传执行时生成 .7z.001… 分卷；预览先列出其余原文件目标。
+        var targets = plan.Files.Where(f => !splitRels.Contains(f.RelativePath)).Select(f => RepositoryTree.Combine(normalizedDir, f.RelativePath)).ToList();
         // 空目录标记：目标位置已经有同名 .gitkeep 时不重复加入，也不会被当作覆盖项。
         foreach (var generated in plan.GeneratedPaths)
         {
@@ -890,13 +896,24 @@ public sealed class RepositoryService
         var (owner, repo) = SplitRepo(session);
         var (_, token) = _accounts.Resolve(session.AccountId);
         var api = _apiFactory(settings);
+        string? splitRoot = null;
         try
         {
             var existing = new HashSet<string>(session.Files.Select(f => f.Path), StringComparer.Ordinal);
             var targets = new List<(string TargetPath, string SourcePath, long Size, bool Marker)>();
+            var splitTargets = new List<(string TargetPath, string SourcePath, long Size)>();
+            var splitSet = new HashSet<string>(plan.LargeFilesForSplit, StringComparer.Ordinal);
             foreach (var f in plan.Files)
             {
-                targets.Add((RepositoryTree.Combine(preview.TargetDirectory, f.RelativePath), f.SourcePath, f.Size, false));
+                var targetPath = RepositoryTree.Combine(preview.TargetDirectory, f.RelativePath);
+                if (splitSet.Contains(f.RelativePath))
+                {
+                    splitTargets.Add((targetPath, f.SourcePath, f.Size));
+                }
+                else
+                {
+                    targets.Add((targetPath, f.SourcePath, f.Size, false));
+                }
             }
 
             foreach (var g in plan.GeneratedPaths)
@@ -908,12 +925,12 @@ public sealed class RepositoryService
                 }
             }
 
-            if (targets.Count == 0)
+            if (targets.Count == 0 && splitTargets.Count == 0)
             {
                 throw new UploadException("invalid_args", "没有需要上传的新内容。");
             }
 
-            var totalBytes = targets.Sum(t => t.Size);
+            var totalBytes = targets.Sum(t => t.Size) + splitTargets.Sum(t => t.Size);
             long doneBytes = 0;
             var index = 0;
             string? emptyBlobSha = null;
@@ -1010,12 +1027,52 @@ public sealed class RepositoryService
                 ReportProgress(index, target.TargetPath, doneBytes);
             }
 
+            if (splitTargets.Count > 0)
+            {
+                // 只对超过单个文件上限的原文件分卷；其余文件按原格式原样上传。分卷本身走 Git LFS。
+                splitRoot = Path.Combine(AppPaths.EffectiveWorkDir(settings.WorkDir), "repo-split-" + Guid.NewGuid().ToString("N")[..8]);
+                Directory.CreateDirectory(splitRoot);
+                for (var si = 0; si < splitTargets.Count; si++)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    var st = splitTargets[si];
+                    var slash = st.TargetPath.LastIndexOf('/');
+                    var repoDir = slash >= 0 ? st.TargetPath[..slash] : string.Empty;
+                    var fileName = slash >= 0 ? st.TargetPath[(slash + 1)..] : st.TargetPath;
+                    var outDir = Path.Combine(splitRoot, si.ToString());
+                    Directory.CreateDirectory(outDir);
+                    var baseDone = doneBytes;
+                    var splitSourceSize = st.Size;
+                    var displayName = st.TargetPath;
+                    var split = await SplitArchiveService.SplitAsync(st.SourcePath, outDir, fileName, _splitVolumeSize, null, null, sent =>
+                    {
+                        ReportProgress(index, displayName, baseDone + Math.Min(sent, splitSourceSize));
+                    }, ct).ConfigureAwait(false);
+                    foreach (var volume in split.Volumes)
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        var volumeTarget = RepositoryTree.Combine(repoDir, volume.AssetName);
+                        string oid;
+                        try
+                        {
+                            oid = await HashFileSha256Async(volume.FilePath, null, ct).ConfigureAwait(false);
+                        }
+                        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                        {
+                            throw new UploadException("io", $"读取分卷文件失败：{volume.AssetName}（{ex.Message}）");
+                        }
+
+                        pendingLfs.Add((volumeTarget, volume.FilePath, volume.Size, oid));
+                    }
+                }
+            }
+
             var lfsFiles = new List<string>();
             if (pendingLfs.Count > 0)
             {
                 var batch = await api.LfsBatchUploadAsync(token, owner, repo, pendingLfs.Select(p => new LfsObjectSpec { Oid = p.Oid, Size = p.Size }).ToList(), ct).ConfigureAwait(false);
                 var responseByOid = (batch.Objects ?? new List<LfsBatchResponseObject>()).GroupBy(o => o.Oid, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
-                var lfsCompleted = targets.Count - pendingLfs.Count;
+                var lfsCompleted = Math.Max(0, targets.Count - pendingLfs.Count);
                 foreach (var item in pendingLfs)
                 {
                     ct.ThrowIfCancellationRequested();
@@ -1138,6 +1195,21 @@ public sealed class RepositoryService
         }
         finally
         {
+            if (splitRoot is not null)
+            {
+                try
+                {
+                    if (Directory.Exists(splitRoot))
+                    {
+                        Directory.Delete(splitRoot, true);
+                    }
+                }
+                catch
+                {
+                    // 临时目录清理失败不影响已提交的结果
+                }
+            }
+
             (api as IDisposable)?.Dispose();
         }
     }

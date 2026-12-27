@@ -1161,6 +1161,16 @@ public partial class RepositoryPage : UserControl, INavigable
             if (answer != MessageBoxResult.Yes) return;
         }
 
+        if (plan.LargeFilesForSplit.Count > 0)
+        {
+            var splitList = string.Join("\n  ", plan.LargeFilesForSplit.Take(5));
+            var splitMore = plan.LargeFilesForSplit.Count > 5 ? $"\n  …等 {plan.LargeFilesForSplit.Count} 个" : string.Empty;
+            var answer = MessageBox.Show(Window.GetWindow(this),
+                $"以下 {plan.LargeFilesForSplit.Count} 个单个文件超过 2GB：\n  {splitList}{splitMore}\n\n将只把这些文件自动转为仅存储 7z 分卷（每卷 2000MB，经 Git LFS 提交）；其他文件保持原格式原样上传。分卷只存储不压缩，不会减小总体积。仍要继续吗？",
+                "超大单文件将自动分卷", MessageBoxButton.YesNo, MessageBoxImage.Information, MessageBoxResult.Yes);
+            if (answer != MessageBoxResult.Yes) return;
+        }
+
         var branch = _session.Branch;
         var repoName = _session.Repo.FullName;
         SetBusy(true, $"正在上传 {filesCount} 个文件到 {dirLabel}…");

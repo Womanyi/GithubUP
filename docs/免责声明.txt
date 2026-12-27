@@ -1,5 +1,5 @@
 GithubUP 免责声明
-版本：1.1（随 GithubUP 0.4.0 发布）
+版本：1.1（随 GithubUP 0.5.0 发布）
 生效日期：2026-12-27
 
 开发者：ManYi（LuLu）　联系邮箱：womanyi2023@outlook.com　许可证：GPL-3.0-or-later
@@ -28,7 +28,7 @@ GithubUP 免责声明
 3. 日志与诊断信息在输出前会脱敏；但你自行截图、复制原始文件或修改版本后转发的内容不在本软件控制范围内。请不要把令牌发到任何公开位置。
 
 五、第三方组件与服务
-1. 本软件包含或依赖第三方组件：.NET 8 与 WPF 桌面运行时（MIT）、PortableGit / Git for Windows（GPL-2.0 等）、GitHub REST API。Inno Setup 与 7-Zip 用于开发打包。各组件按其各自许可证授权，详见 docs\第三方声明.txt 与 licenses 目录。
+1. 本软件包含或依赖第三方组件：.NET 8 与 WPF 桌面运行时（MIT）、PortableGit / Git for Windows（GPL-2.0 等）、7-Zip 命令行（随包内置，用于单个超大文件的仅存储分卷，LGPL 2.1 / BSD 3-clause）、GitHub REST API。Inno Setup 用于开发打包。各组件按其各自许可证授权，详见 docs\第三方声明.txt 与 licenses 目录。
 2. GitHub、DeepSeek Harness、Git、.NET、Inno Setup、7-Zip 等名称与商标归各自权利人所有。本软件与这些权利人不存在隶属、代理或背书关系。
 
 六、适用与变更

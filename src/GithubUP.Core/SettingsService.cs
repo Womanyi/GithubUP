@@ -12,8 +12,6 @@ public sealed class AppSettings
     public bool DeleteTempAfterSuccess { get; set; } = true;
     /// <summary>超过 100 MiB 的文件自动用 Git LFS 上传（快速上传 / 仓库同步 / 仓库页上传）。需要 GitHub LFS 存储与带宽额度。</summary>
     public bool UseLfsForLargeFiles { get; set; } = true;
-    /// <summary>Release 模式默认把文件夹合并为单个 .zip；false 表示默认非合并传输（逐个文件上传）。</summary>
-    public bool ReleaseMergeFolders { get; set; } = true;
     public string ExtraIgnores { get; set; } = string.Empty;
     public string CommitAuthorName { get; set; } = AppPaths.Author;
     public string CommitAuthorEmail { get; set; } = AppPaths.AuthorEmail;
@@ -101,7 +99,6 @@ public sealed class SettingsService
         WorkDir = s.WorkDir,
         DeleteTempAfterSuccess = s.DeleteTempAfterSuccess,
         UseLfsForLargeFiles = s.UseLfsForLargeFiles,
-        ReleaseMergeFolders = s.ReleaseMergeFolders,
         ExtraIgnores = s.ExtraIgnores,
         CommitAuthorName = s.CommitAuthorName,
         CommitAuthorEmail = s.CommitAuthorEmail,

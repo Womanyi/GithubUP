@@ -15,6 +15,7 @@ internal static class RepositoryTests
         add("仓库编辑：新建/更新(SHA 保护)/删除都生成提交，路径与大小上限校验", RepositoryEdit);
         add("仓库上传：本地文件与文件夹一次提交、空目录标记、覆盖、敏感拒绝与分支冲突", RepositoryUpload);
         add("仓库上传（Git LFS）：超过阈值走 LFS 对象与指针、.gitattributes 追加与去重、关闭 LFS 拒绝", RepositoryUploadLfs);
+        add("仓库上传分卷：仅单个超大文件转 .7z 分卷走 LFS，其余原文件逐个保留格式，可解压还原", RepositoryUploadSplit);
         add("仓库下载：单文件原样保存、Git LFS 对象还原、文件夹递归落盘不打包、覆盖保留与路径安全", RepositoryDownload);
         add("仓库管理：修改仓库设置与删除仓库，权限错误透传", RepoAdminSettings);
         add("分支管理：创建、删除与默认分支保护", BranchAdmin);
@@ -432,6 +433,84 @@ internal static class RepositoryTests
         Check.Equal("ok", await File.ReadAllTextAsync(badSingleOut, Encoding.UTF8), "同一仓库里路径合法的文件仍可单独下载");
     }
 
+    private static async Task RepositoryUploadSplit()
+    {
+        var (api, _, _, accounts, settings) = Setup("upload-split");
+        api.AddRepo("tester", "demo");
+        var splitRepo = new RepositoryService(accounts, settings, _ => api, maxInlineFileBytes: 64 * 1024, maxSplitFileBytes: 150 * 1024, splitVolumeSize: "100k");
+        var local = Path.Combine(Path.GetDirectoryName(AppPaths.DataDir)!, "本地分卷资料");
+        Program.DeleteDirHard(local);
+        var bigBytes = new byte[300_000 + 17];
+        new Random(41).NextBytes(bigBytes);
+        var smallBytes = new byte[50_000 + 9];
+        new Random(43).NextBytes(smallBytes);
+        Directory.CreateDirectory(Path.Combine(local, "包", "子目录"));
+        await File.WriteAllBytesAsync(Path.Combine(local, "包", "超大.bin"), bigBytes);
+        await File.WriteAllBytesAsync(Path.Combine(local, "包", "子目录", "小文件.bin"), smallBytes);
+        Program.WriteUtf8(Path.Combine(local, "包", "说明.txt"), "正常文本保留原格式");
+        var session = await splitRepo.OpenAsync(null, "tester", "demo", null);
+        var preview = splitRepo.PreviewUpload(session, "资料", new List<string> { Path.Combine(local, "包") });
+        Check.Equal(0, preview.Plan.Errors.Count + preview.Plan.Conflicts.Count, "分卷预览计划有效：" + string.Join("；", preview.Plan.Errors.Concat(preview.Plan.Conflicts)));
+        Check.True(preview.Plan.LargeFilesForSplit.SequenceEqual(new[] { "包/超大.bin" }), "仅单个超限文件进入分卷清单：" + string.Join(",", preview.Plan.LargeFilesForSplit));
+        Check.Equal(0, preview.Plan.LargeFilesForLfs.Count + preview.Plan.TooLargeFiles.Count, "其余文件既不进 LFS 也不超限");
+        Check.True(!preview.TargetPaths.Contains("资料/包/超大.bin"), "预览不会声称在原路径写入超大原文件");
+        Check.True(preview.TargetPaths.Contains("资料/包/说明.txt") && preview.TargetPaths.Contains("资料/包/子目录/小文件.bin"), "预览列出其余原文件目标路径");
+        var expectedVolumes = (int)Math.Ceiling(bigBytes.Length / (double)(100 * 1024));
+
+        var progress = new List<RepoUploadProgress>();
+        var outcome = await splitRepo.UploadAsync(session, preview, "仓库页分卷测试", onProgress: p => progress.Add(p));
+        Check.Equal(3, outcome.UploadedPaths, "上传路径数仍为 3 个原始文件");
+        Check.Equal(0, outcome.GeneratedCount, "没有空目录标记");
+        Check.Equal(expectedVolumes, outcome.LfsFiles.Count, "只上传了超大单文件对应的分卷（数量正确）");
+        Check.True(outcome.LfsFiles.All(p => p.StartsWith("资料/包/超大.bin.7z.", StringComparison.Ordinal)), "LFS 清单里只有分卷，没有普通文件：" + string.Join(",", outcome.LfsFiles));
+        Check.True(progress.Count >= 2 && progress[^1].Percent >= 99.999, "进度到达 100%");
+        Check.Equal(1, api.Commits.Count(c => c.Action == "upload"), "所有原文件与分卷合并在一次提交");
+
+        var updated = await splitRepo.OpenAsync(null, "tester", "demo", null);
+        var paths = updated.Files.Select(f => f.Path).ToList();
+        Check.True(!paths.Contains("资料/包/超大.bin"), "原超大文件不在仓库中（被分卷替代）");
+        Check.True(!paths.Any(p => p.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)), "没有生成或上传任何 zip 压缩包");
+        Check.Equal("正常文本保留原格式", (await splitRepo.ReadFileAsync(updated, "资料/包/说明.txt")).Text, "普通文本保持原格式原内容");
+        var smallRead = await splitRepo.ReadFileAsync(updated, "资料/包/子目录/小文件.bin");
+        Check.True(smallRead.IsBinary && !smallRead.IsTooLarge, "普通二进制文件以原始二进制存储（不是 LFS 指针文本）");
+        Check.Equal((long)smallBytes.Length, updated.Files.Single(f => f.Path == "资料/包/子目录/小文件.bin").Size, "普通二进制文件大小等于原文件字节数");
+        var attrs = (await splitRepo.ReadFileAsync(updated, ".gitattributes")).Text;
+        var volumeNames = Enumerable.Range(1, expectedVolumes).Select(i => $"资料/包/超大.bin.7z.{i:D3}").ToList();
+        foreach (var volume in volumeNames)
+        {
+            Check.True(paths.Contains(volume), "仓库中存在分卷文件：" + volume);
+            Check.Contains(volume + " filter=lfs diff=lfs merge=lfs -text", attrs, "分卷写入 .gitattributes（LFS）：" + volume);
+        }
+
+        Check.True(!attrs.Contains("说明.txt") && !attrs.Contains("小文件.bin") && !attrs.Contains("资料/包/超大.bin filter"), ".gitattributes 不包含普通文件或不存在的原文件");
+        Check.Equal(expectedVolumes, api.LfsObjects.Count, "Fake LFS 对象库只存有分卷对象");
+        var restoreDir = Path.Combine(Path.GetDirectoryName(AppPaths.DataDir)!, "还原分卷资料");
+        Program.DeleteDirHard(restoreDir);
+        Directory.CreateDirectory(restoreDir);
+        long totalVolumeBytes = 0;
+        foreach (var volume in volumeNames)
+        {
+            var pointer = (await splitRepo.ReadFileAsync(updated, volume)).Text;
+            Check.Contains("version https://git-lfs.github.com/spec/v1", pointer, "分卷在仓库中以 Git LFS 指针保存");
+            var lines = pointer.Replace("\r\n", "\n").Split('\n');
+            var oid = lines.Single(l => l.StartsWith("oid sha256:", StringComparison.Ordinal))["oid sha256:".Length..].Trim();
+            var size = long.Parse(lines.Single(l => l.StartsWith("size ", StringComparison.Ordinal))["size ".Length..].Trim());
+            Check.True(size > 0 && size <= 100 * 1024, "分卷指针大小不超过每卷上限");
+            Check.True(api.LfsObjects.TryGetValue(oid, out var objBytes) && objBytes.LongLength == size, "LFS 对象与指针 oid/大小匹配");
+            totalVolumeBytes += size;
+            await File.WriteAllBytesAsync(Path.Combine(restoreDir, Path.GetFileName(volume)), objBytes!);
+        }
+
+        Check.True(totalVolumeBytes >= bigBytes.Length && totalVolumeBytes < bigBytes.Length + 4096, "仅存储分卷总量约等于原文件（未压缩缩小）");
+        var outDir = Path.Combine(restoreDir, "out");
+        Directory.CreateDirectory(outDir);
+        var unpack = await Program.RunSevenZipAsync(restoreDir, "x", "-y", "-bso0", "-bsp0", "-o" + outDir, Path.Combine(restoreDir, "超大.bin.7z.001"));
+        Check.Equal(0, unpack.ExitCode, "7z 解压还原分卷失败：" + unpack.StdErr);
+        Check.True((await File.ReadAllBytesAsync(Path.Combine(outDir, "超大.bin"))).SequenceEqual(bigBytes), "从 LFS 对象取回全部分卷并解压后，与原超大单文件逐字节一致");
+        var workRoot = settings.Current.WorkDir!;
+        Check.True(!Directory.Exists(workRoot) || !Directory.EnumerateDirectories(workRoot, "repo-split-*").Any(), "仓库页分卷临时目录已清理");
+    }
+
     private static async Task BranchAdmin()
     {
         var (api, repo, admin, _, _) = Setup("admin-branch");
@@ -492,7 +571,7 @@ internal static class RepositoryTests
     {
         var handler = new FakeHttpHandler();
         using var http = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
-        var client = new GitHubClient(http, "https://api.github.com", "https://uploads.github.com", "GithubUP.Tests/0.4.0");
+        var client = new GitHubClient(http, "https://api.github.com", "https://uploads.github.com", "GithubUP.Tests/0.5.0");
         using var cts = new CancellationTokenSource();
         var token = cts.Token;
 

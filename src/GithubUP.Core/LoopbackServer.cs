@@ -16,8 +16,6 @@ public sealed class LoopbackTaskDto
     public string? Tag { get; set; }
     public string? Message { get; set; }
     public string? Visibility { get; set; }
-    /// <summary>Release 模式：省略或 true=文件夹合并为 zip；false=非合并传输（逐个文件作为独立附件）。</summary>
-    public bool? MergeFolders { get; set; }
     public string? AccountId { get; set; }
 
     public TaskRequest ToRequest()
@@ -48,7 +46,6 @@ public sealed class LoopbackTaskDto
             Tag = (Tag ?? string.Empty).Trim(),
             Message = string.IsNullOrWhiteSpace(Message) ? AppPaths.DefaultCommitMessage : Message.Trim(),
             Visibility = visibility,
-            MergeReleaseFolders = MergeFolders ?? true,
             // 代理调用绝不带 AllowSensitive；同名附件自动改名，不悄悄覆盖。
             AllowSensitive = false,
             AssetConflict = AssetConflictPolicy.Rename,

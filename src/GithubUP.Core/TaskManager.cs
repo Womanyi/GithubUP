@@ -334,7 +334,7 @@ public sealed class TaskManager : IDisposable
 
         if (req.Mode != UploadMode.Sync)
         {
-            var planner = new UploadPlanner(new IgnoreMatcher(settings.ExtraIgnores), maxFileBytes: _lfsThresholdBytes, maxLfsFileBytes: settings.UseLfsForLargeFiles ? UploadPlanner.DefaultMaxLfsFileBytes : 0);
+            var planner = new UploadPlanner(new IgnoreMatcher(settings.ExtraIgnores), maxFileBytes: _lfsThresholdBytes, maxLfsFileBytes: settings.UseLfsForLargeFiles ? UploadPlanner.DefaultMaxLfsFileBytes : 0, maxSplitFileBytes: _releaseSplitThresholdBytes);
             var plan = planner.Plan(req);
             run.Plan = plan;
             if (plan.Errors.Count > 0)
@@ -533,9 +533,16 @@ public sealed class TaskManager : IDisposable
         var copied = 0;
         long done = 0;
         var copyMeter = new SpeedMeter();
+        var splitSet = new HashSet<string>(plan.LargeFilesForSplit, StringComparer.Ordinal);
         foreach (var file in plan.Files)
         {
             ct.ThrowIfCancellationRequested();
+            if (splitSet.Contains(file.RelativePath))
+            {
+                // 超过单个文件上限的文件不复制原文件；稍后在临时仓库内生成仅存储 7z 分卷，其余文件保持原样。
+                continue;
+            }
+
             var dest = Path.Combine(workDir, file.RelativePath.Replace('/', Path.DirectorySeparatorChar));
             var destDir = Path.GetDirectoryName(dest);
             if (!string.IsNullOrEmpty(destDir))
@@ -561,16 +568,49 @@ public sealed class TaskManager : IDisposable
             await File.WriteAllBytesAsync(dest, Array.Empty<byte>(), ct).ConfigureAwait(false);
         }
 
-        _log.Info($"已复制 {copied} 个文件（{FormatBytes(plan.TotalBytes)}），空文件夹标记 {plan.GeneratedPaths.Count} 个。");
+        _log.Info($"已复制 {copied} 个原文件，空文件夹标记 {plan.GeneratedPaths.Count} 个。");
+
+        var lfsTargets = plan.LargeFilesForLfs.ToList();
+        if (plan.LargeFilesForSplit.Count > 0)
+        {
+            _log.Info($"检测到 {plan.LargeFilesForSplit.Count} 个超过单个文件上限（{FormatBytes(_releaseSplitThresholdBytes)}）的文件，将只对这些文件生成仅存储 7z 分卷（每卷 {_releaseSplitVolumeSize}）；其他文件保留原格式原样上传：{string.Join("、", plan.LargeFilesForSplit.Take(5))}");
+            foreach (var rel in plan.LargeFilesForSplit)
+            {
+                ct.ThrowIfCancellationRequested();
+                var file = plan.Files.First(f => string.Equals(f.RelativePath, rel, StringComparison.Ordinal));
+                var destPath = Path.Combine(workDir, rel.Replace('/', Path.DirectorySeparatorChar));
+                var destDir = Path.GetDirectoryName(destPath)!;
+                Directory.CreateDirectory(destDir);
+                var displayName = rel;
+                var sourceSize = file.Size;
+                Report(run, "分卷压缩", 25, $"仅对超大单文件分卷：{displayName}", 0, sourceSize, force: true);
+                var split = await SplitArchiveService.SplitAsync(file.SourcePath, destDir, Path.GetFileName(rel), _releaseSplitVolumeSize, null, _log, bytes =>
+                {
+                    Report(run, "分卷压缩", 25 + 11.0 * SafeRatio(bytes, Math.Max(1, sourceSize)), displayName, bytes, sourceSize);
+                }, ct).ConfigureAwait(false);
+                foreach (var volume in split.Volumes)
+                {
+                    var volumeRel = Path.GetRelativePath(workDir, volume.FilePath).Replace('\\', '/');
+                    if (volume.Size > _lfsThresholdBytes)
+                    {
+                        lfsTargets.Add(volumeRel);
+                    }
+                }
+
+                _log.Info($"超大单文件 {displayName} 已分为 {split.Volumes.Count} 个仅存储 7z 分卷，其他文件未做任何压缩。");
+            }
+        }
+
         Report(run, "准备文件", 36, string.Empty, force: true);
 
         Report(run, "提交", 38, "git init", force: true);
         await GitCheckedAsync(run, loc, workDir, new[] { "init", "-b", req.Branch }, "初始化临时仓库", null, ct).ConfigureAwait(false);
-        if (plan.LargeFilesForLfs.Count > 0)
+        if (lfsTargets.Count > 0)
         {
-            _log.Info($"检测到 {plan.LargeFilesForLfs.Count} 个超过 100 MiB 的文件，将使用 Git LFS 上传：{string.Join("、", plan.LargeFilesForLfs.Take(5))}");
+            var trackTargets = lfsTargets.Distinct(StringComparer.Ordinal).ToList();
+            _log.Info($"检测到 {trackTargets.Count} 个超过 Git LFS 阈值的文件/分卷，将使用 Git LFS 上传：{string.Join("、", trackTargets.Take(5))}");
             Report(run, "配置 Git LFS", 39, "git lfs track …", force: true);
-            await GitLfsConfigurator.ConfigureAsync(_git, loc, workDir, plan.LargeFilesForLfs, _log, ct).ConfigureAwait(false);
+            await GitLfsConfigurator.ConfigureAsync(_git, loc, workDir, trackTargets, _log, ct).ConfigureAwait(false);
         }
 
         var identity = new[]
@@ -619,7 +659,7 @@ public sealed class TaskManager : IDisposable
             IgnoredCount = plan.IgnoredCount,
             TotalBytes = plan.TotalBytes,
             RepoCreated = created,
-            Message = $"已上传到 {req.Owner}/{req.Repo} @ {req.Branch}",
+            Message = $"已上传到 {req.Owner}/{req.Repo} @ {req.Branch}" + (plan.LargeFilesForSplit.Count > 0 ? $"（{plan.LargeFilesForSplit.Count} 个超过上限的单文件已自动转为仅存储 7z 分卷，其余文件保留原格式）" : string.Empty),
         };
         _log.Info("仓库地址：" + repoHtml);
 
@@ -989,35 +1029,19 @@ public sealed class TaskManager : IDisposable
             var existing = await api.ListReleaseAssetsAsync(token, req.Owner, req.Repo, release.Id, ct).ConfigureAwait(false);
             var taken = new HashSet<string>(existing.Select(a => a.Name), StringComparer.OrdinalIgnoreCase);
 
-            // 1. 准备：文件夹打成 zip；散文件直接用源文件
+            // 1. 准备：Release 附件一律使用原始文件，不压缩、不打包（文件夹已在计划阶段展开为逐个文件）。
             var prepared = new List<(PlanAsset Asset, string Path, long Size)>();
             for (var i = 0; i < plan.Assets.Count; i++)
             {
                 ct.ThrowIfCancellationRequested();
                 var asset = plan.Assets[i];
-                string path;
-                long size;
-                if (asset.IsFolder)
+                if (asset.IsFolder || !File.Exists(asset.SourcePath))
                 {
-                    var zipDir = Path.Combine(workDir, "zip-src", i.ToString());
-                    Directory.CreateDirectory(zipDir);
-                    path = Path.Combine(zipDir, asset.AssetName);
-                    var index = i;
-                    size = await ZipAssetBuilder.BuildAsync(asset, path, async bytesRead =>
-                    {
-                        var pct = 10 + 15.0 * SafeRatio(bytesRead, Math.Max(1, asset.Size));
-                        Report(run, "准备文件", pct, asset.AssetName, bytesRead, asset.Size);
-                        await Task.CompletedTask;
-                    }, ct).ConfigureAwait(false);
-                    _log.Info($"已打包文件夹 {asset.DisplayName} → {asset.AssetName}（{FormatBytes(size)}）");
-                }
-                else
-                {
-                    path = asset.SourcePath;
-                    size = new FileInfo(path).Length;
+                    throw new UploadException("io", $"找不到 Release 附件源文件：{asset.AssetName}（{asset.SourcePath}）");
                 }
 
-                prepared.Add((asset, path, size));
+                var size = new FileInfo(asset.SourcePath).Length;
+                prepared.Add((asset, asset.SourcePath, size));
             }
 
             // 1.5 超过分卷阈值的附件（默认 2GB）：自动打成仅存储 7z 分卷（默认每卷 2000MB），不直接上传原始大文件。
@@ -1496,7 +1520,6 @@ public sealed class TaskManager : IDisposable
         Tag = r.Tag,
         Message = r.Message,
         Visibility = r.Visibility,
-        MergeReleaseFolders = r.MergeReleaseFolders,
         AssetConflict = r.AssetConflict,
         AllowSensitive = r.AllowSensitive,
         AccountId = r.AccountId,

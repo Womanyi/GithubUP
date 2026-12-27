@@ -6,7 +6,7 @@
     <RootNamespace>GithubUP.AskPass</RootNamespace>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
-    <Version>0.4.0</Version>
+    <Version>0.5.0</Version>
     <Authors>ManYi（LuLu）</Authors>
     <Company>ManYi（LuLu）</Company>
     <Product>GithubUP</Product>

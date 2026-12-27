@@ -7,7 +7,7 @@
     $env:GITHUBUP_PUBLISH_TOKEN = 'github_pat_...'   或   github_pat_... 经典 ghp_... 均可
     powershell -NoProfile -ExecutionPolicy Bypass -File scripts\publish-github.ps1
 
-  默认：仓库 GithubUP 私人可见；发布 v0.4.0；上传 pack\ 下的 fdd 安装包与绿色包。
+  默认：仓库 GithubUP 私人可见；发布 v0.5.0；上传 pack\ 下的 fdd 安装包与绿色包。
   如仓库已存在：只更新源码（--ff 推送）并覆盖同名 Release 附件。
 #>
 param(
@@ -17,7 +17,7 @@ param(
     [switch]$Public,
     [switch]$SkipSource,
     [switch]$SkipRelease,
-    [string]$Tag = 'v0.4.0',
+    [string]$Tag = 'v0.5.0',
     [string]$SetupFile = '',
     [string]$PortableFile = ''
 )
@@ -26,12 +26,12 @@ $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path -Parent $PSScriptRoot
 Set-Location $repoRoot
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-$version = '0.4.0'
+$version = '0.5.0'
 if (-not $Token) { throw '没有 GitHub 令牌：请设置环境变量 GITHUBUP_PUBLISH_TOKEN（或传 -Token），然后重新运行。' }
 
 $apiHeaders = @{
     Authorization = "Bearer $Token"
-    'User-Agent' = 'GithubUP-Publisher/0.4.0'
+    'User-Agent' = 'GithubUP-Publisher/0.5.0'
     Accept = 'application/vnd.github+json'
     'X-GitHub-Api-Version' = '2022-11-28'
 }
@@ -182,12 +182,11 @@ GithubUP $version · 发布说明
 发布形态：框架依赖版（不含自包含 .NET 运行时）。目标电脑需要先安装 .NET 8 Desktop Runtime（x64）：https://dotnet.microsoft.com/download/dotnet/8.0
 Git 已随包内置 PortableGit，安装时会为当前用户配置 PATH（只追加 git\cmd）与 GITHUBUP_GIT_PATH，卸载时移除。
 
-本次更新（0.4.0）：
-1. 普通 Git 100 MiB 精确边界与流式 blob 上传；超过 100 MiB（至 2GB）的文件自动使用 Git LFS（快速上传、仓库同步、仓库页上传；需账号 LFS 额度，设置中可开关）。
-2. Release 附件支持非合并传输：上传页取消「把文件夹合并为单个 .zip 后上传」或到设置修改默认值后，文件夹内每个文件作为独立附件上传（名称用 __ 表示目录层级，不生成 zip）；DSH 插件 github_up 的 mode=release 新增 mergeFolders 参数（默认 true，false 为非合并）。
-3. Release 附件超过 2GB 自动压缩分卷：使用内置 7-Zip（tools\7z）以仅存储（-mx=0）方式打成每卷上限 2000MB（2000 MiB）的 7z 分卷（原附件名.7z.001、.002…）再逐个上传；同名冲突时整组分卷一起自动改名或覆盖，解压 .001 卷即可还原，原始超大附件不会直接上传。
-4. 仓库页从 GitHub 下载文件与文件夹：「下载文件」自选另存路径并原样保存；「下载文件夹」自选本地位置后按仓库原目录结构直接保存为真实文件夹（不压缩、不打包），Git LFS 指针自动还原为原始对象；覆盖前询问并保留无关已有文件，遇到 Windows 非法路径会先校验拒绝。
-5. 测试扩充为 43 项并全部通过；仍为框架依赖版（需 .NET 8 Desktop Runtime x64），内置 PortableGit（含 git-lfs）与 7-Zip 命令行。
+本次更新（0.5.0）：
+1. 文件夹一律不压缩、不打包，保留原格式：Release 附件不再生成文件夹 zip，文件夹内每个文件各自作为独立附件（名称用 __ 表示目录层级，保留原扩展名与原字节）；Git 快速上传、仓库页上传保留原目录结构与原文件；仓库同步不改写原文件。移除 Release 的「合并为 zip」选项/设置，以及 DSH 插件与回环的 mergeFolders 参数（旧调用携带也会被忽略）。
+2. 只有单个文件本身超过限制才自动分卷：Release 附件中单个文件超过 2GB 时，用内置 7-Zip（tools\7z）以仅存储（-mx=0）方式打成每卷上限 2000MB（2000 MiB）的 7z 分卷（原文件名.7z.001、.002…）再逐个上传；Git 快速上传与仓库页上传中单个文件超过 2GB 时，只把这个文件转为仅存储 7z 分卷（每卷 2000 MiB，经 Git LFS 提交并写 .gitattributes）；同一文件夹/同批的其他文件全部保持原格式原样，文件夹合计超过 2GB 但单文件未超限时不会打包或分卷。Release 同名冲突时整组分卷一起改名或覆盖；解压 .001 卷可还原原始文件（仅存储不减小体积）。仓库同步遇到 >2GB 单文件仍拒绝，不改写本地工作区。
+3. 保留 Git LFS（100 MiB 精确边界、超过 100 MiB 至 2GB 自动 LFS、需账号额度）与仓库页下载能力：「下载文件」另存原文件；「下载文件夹」按仓库原目录结构直接保存为真实文件夹（不压缩、不打包），Git LFS 指针自动还原，路径不安全时写盘前拒绝。
+4. 测试扩充为 46 项并全部通过；仍为框架依赖版（需 .NET 8 Desktop Runtime x64），内置 PortableGit（含 git-lfs）与 7-Zip 命令行。
 
 附件：
 - GithubUP-$version-win-x64-fdd-setup.exe：Inno Setup 安装包（当前用户安装，自带 PortableGit，含协议、免责声明、扩展文件与文档）
@@ -205,7 +204,7 @@ Git 已随包内置 PortableGit，安装时会为当前用户配置 PATH（只�
     $existing = Invoke-Api -Method Get -Path "/repos/$Owner/$Repo/releases/$($release.id)/assets?per_page=100"
     $uploadHeaders = @{
         Authorization = "Bearer $Token"
-        'User-Agent' = 'GithubUP-Publisher/0.4.0'
+        'User-Agent' = 'GithubUP-Publisher/0.5.0'
         Accept = 'application/vnd.github+json'
         'X-GitHub-Api-Version' = '2022-11-28'
     }

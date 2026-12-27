@@ -36,6 +36,8 @@ public sealed class UploadPlan
     public List<PlanAsset> Assets { get; set; } = new();
     /// <summary>超过 100 MiB、但在 Git LFS 单文件上限内，将通过 Git LFS 提交的文件。</summary>
     public List<string> LargeFilesForLfs { get; set; } = new();
+    /// <summary>超过单个文件分卷阈值（默认 2GB）的文件：自动转为仅存储 7z 分卷后再提交，其余文件保持原样。</summary>
+    public List<string> LargeFilesForSplit { get; set; } = new();
     public List<string> SensitiveFiles { get; set; } = new();
     public List<string> TooLargeFiles { get; set; } = new();
     public List<string> Conflicts { get; set; } = new();
@@ -55,14 +57,16 @@ public sealed class UploadPlanner
     private readonly long _maxFileBytes;
     private readonly long _maxReleaseAssetBytes;
     private readonly long _maxLfsFileBytes;
+    private readonly long _maxSplitFileBytes;
     private readonly string _dataDir;
 
-    public UploadPlanner(IgnoreMatcher matcher, long maxFileBytes = DefaultMaxFileBytes, long maxReleaseAssetBytes = DefaultMaxReleaseAssetBytes, string? dataDir = null, long maxLfsFileBytes = 0)
+    public UploadPlanner(IgnoreMatcher matcher, long maxFileBytes = DefaultMaxFileBytes, long maxReleaseAssetBytes = DefaultMaxReleaseAssetBytes, string? dataDir = null, long maxLfsFileBytes = 0, long maxSplitFileBytes = DefaultMaxLfsFileBytes)
     {
         _matcher = matcher;
         _maxFileBytes = maxFileBytes;
         _maxReleaseAssetBytes = maxReleaseAssetBytes;
         _maxLfsFileBytes = maxLfsFileBytes;
+        _maxSplitFileBytes = maxSplitFileBytes;
         _dataDir = Path.GetFullPath(dataDir ?? AppPaths.DataDir).TrimEnd('\\', '/');
     }
 
@@ -181,7 +185,7 @@ public sealed class UploadPlanner
                     continue;
                 }
 
-                var key = request.Mode == UploadMode.Release ? (request.MergeReleaseFolders ? folderName + ".zip" : folderName + "/") : folderName;
+                var key = request.Mode == UploadMode.Release ? folderName + "/" : folderName;
                 if (!CheckTopName(plan, roots, key, "文件夹", full))
                 {
                     continue;
@@ -190,30 +194,27 @@ public sealed class UploadPlanner
                 PlanAsset? asset = null;
                 if (request.Mode == UploadMode.Release)
                 {
-                    asset = new PlanAsset { AssetName = folderName + ".zip", DisplayName = folderName, IsFolder = true, SourcePath = full };
+                    // Release 不压缩、不打包文件夹：只借用资产对象收集文件列表，随后逐个文件作为独立附件（保留原格式与字节）。
+                    asset = new PlanAsset { AssetName = folderName, DisplayName = folderName, IsFolder = true, SourcePath = full };
                 }
 
                 WalkDirectory(full, folderName, request.Mode, plan, asset);
-                if (asset is not null && request.MergeReleaseFolders && asset.Files.Count > 0)
+                if (asset is not null)
                 {
-                    plan.Assets.Add(asset);
-                }
-                else if (asset is not null && !request.MergeReleaseFolders)
-                {
-                    // 非合并传输：文件夹内的每个文件各自成为一个 Release 附件，名称用 __ 表示目录层级。
+                    // 文件夹内的每个文件各自成为一个 Release 附件，名称用 __ 表示目录层级，不生成 zip。
                     foreach (var f in asset.Files)
                     {
                         var inside = f.RelativePath.Length > folderName.Length ? f.RelativePath[(folderName.Length + 1)..] : f.RelativePath;
                         var assetName = folderName + "__" + inside.Replace("/", "__");
                         if (System.Text.Encoding.UTF8.GetByteCount(assetName) > 240)
                         {
-                            plan.Errors.Add($"非合并传输的附件名过长（超过 240 字节）：{assetName}。可减少嵌套或改用合并为 zip 的方式。");
+                            plan.Errors.Add($"Release 附件名过长（超过 240 字节）：{assetName}。请减少嵌套层级或缩短文件夹名称。");
                             continue;
                         }
 
                         if (plan.Assets.Any(a => string.Equals(a.AssetName, assetName, StringComparison.OrdinalIgnoreCase)))
                         {
-                            plan.Conflicts.Add($"重名冲突：非合并传输的附件名 {assetName} 重复（来自 {f.RelativePath}）。请调整文件名或改用合并为 zip。");
+                            plan.Conflicts.Add($"重名冲突：Release 附件名 {assetName} 重复（来自 {f.RelativePath}，不同子目录用 __ 拼接后同名）。请调整文件名或减少嵌套。");
                             continue;
                         }
 
@@ -386,7 +387,19 @@ public sealed class UploadPlanner
 
     private void ClassifyLargeFile(UploadPlan plan, UploadMode mode, string relativePath, long size)
     {
-        if (mode != UploadMode.Quick || size <= _maxFileBytes)
+        if (mode != UploadMode.Quick)
+        {
+            return;
+        }
+
+        // 只有单个文件超过分卷阈值才分卷；LFS 关闭时不能分卷（分卷本身也超过普通 Git 单文件上限）。
+        if (_maxLfsFileBytes > 0 && _maxSplitFileBytes > 0 && size > _maxSplitFileBytes)
+        {
+            plan.LargeFilesForSplit.Add(relativePath);
+            return;
+        }
+
+        if (size <= _maxFileBytes)
         {
             return;
         }

@@ -74,8 +74,6 @@ public sealed class TaskRequest
     public string Message { get; set; } = string.Empty;
     /// <summary>省略或 public 都是公开；只有显式 private 才是私人。</summary>
     public RepoVisibility Visibility { get; set; } = RepoVisibility.Public;
-    /// <summary>Release 模式：true=文件夹合并为单个 zip（默认）；false=非合并传输，文件夹里的每个文件作为独立附件上传。</summary>
-    public bool MergeReleaseFolders { get; set; } = true;
     public AssetConflictPolicy AssetConflict { get; set; } = AssetConflictPolicy.Ask;
     /// <summary>使用者已在界面上确认过疑似密钥文件仍要上传。</summary>
     public bool AllowSensitive { get; set; }
