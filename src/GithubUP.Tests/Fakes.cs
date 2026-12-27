@@ -1019,4 +1019,78 @@ internal sealed class FakeRepositoryApi : IGitHubWorkbenchApi
         GetState(owner, repo);
         return Task.CompletedTask;
     }
+
+    public List<GitHubLabel> Labels { get; } = new();
+    public Dictionary<int, List<string>> IssueLabelMap { get; } = new();
+
+    public Task<List<GitHubLabel>> ListLabelsAsync(string token, string owner, string repo, CancellationToken ct)
+    {
+        Calls.Add("ListLabels");
+        GetState(owner, repo);
+        return Task.FromResult(Labels.ToList());
+    }
+
+    public Task<GitHubLabel> CreateLabelAsync(string token, string owner, string repo, string name, string color, string? description, CancellationToken ct)
+    {
+        Calls.Add("CreateLabel:" + name);
+        GetState(owner, repo);
+        if (Labels.Any(l => string.Equals(l.Name, name, StringComparison.OrdinalIgnoreCase))) throw new UploadException("validation", "already_exists");
+        var label = new GitHubLabel { Name = name, Color = color.TrimStart('#'), Description = description };
+        Labels.Add(label);
+        return Task.FromResult(label);
+    }
+
+    public Task<GitHubLabel> UpdateLabelAsync(string token, string owner, string repo, string name, string? newName, string? color, string? description, CancellationToken ct)
+    {
+        Calls.Add("UpdateLabel:" + name);
+        GetState(owner, repo);
+        var label = Labels.FirstOrDefault(l => string.Equals(l.Name, name, StringComparison.OrdinalIgnoreCase)) ?? throw new UploadException("not_found", "Not Found");
+        if (newName is not null) label.Name = newName;
+        if (color is not null) label.Color = color.TrimStart('#');
+        if (description is not null) label.Description = description;
+        return Task.FromResult(label);
+    }
+
+    public Task DeleteLabelAsync(string token, string owner, string repo, string name, CancellationToken ct)
+    {
+        Calls.Add("DeleteLabel:" + name);
+        GetState(owner, repo);
+        var label = Labels.FirstOrDefault(l => string.Equals(l.Name, name, StringComparison.OrdinalIgnoreCase)) ?? throw new UploadException("not_found", "Not Found");
+        Labels.Remove(label);
+        return Task.CompletedTask;
+    }
+
+    public Task<List<GitHubLabel>> ListIssueLabelsAsync(string token, string owner, string repo, int number, CancellationToken ct)
+    {
+        Calls.Add("ListIssueLabels:" + number);
+        GetState(owner, repo);
+        var names = IssueLabelMap.TryGetValue(number, out var list) ? list : new List<string>();
+        return Task.FromResult(names.Select(n => Labels.FirstOrDefault(l => l.Name == n) ?? new GitHubLabel { Name = n }).ToList());
+    }
+
+    public Task<List<GitHubLabel>> AddIssueLabelsAsync(string token, string owner, string repo, int number, IReadOnlyList<string> labels, CancellationToken ct)
+    {
+        Calls.Add("AddIssueLabels:" + number + ":" + string.Join(",", labels));
+        GetState(owner, repo);
+        var issue = Issues.FirstOrDefault(i => i.Number == number) ?? throw new UploadException("not_found", "Not Found");
+        if (!IssueLabelMap.TryGetValue(number, out var list)) { list = new List<string>(); IssueLabelMap[number] = list; }
+        foreach (var name in labels.Where(l => !string.IsNullOrWhiteSpace(l)))
+        {
+            if (!Labels.Any(l => string.Equals(l.Name, name, StringComparison.OrdinalIgnoreCase))) throw new UploadException("validation", "label does not exist: " + name);
+            if (!list.Contains(name, StringComparer.OrdinalIgnoreCase)) list.Add(name);
+        }
+        issue.Labels = list.ToList();
+        return Task.FromResult(list.Select(n => Labels.First(l => string.Equals(l.Name, n, StringComparison.OrdinalIgnoreCase))).ToList());
+    }
+
+    public Task<List<GitHubLabel>> RemoveIssueLabelAsync(string token, string owner, string repo, int number, string name, CancellationToken ct)
+    {
+        Calls.Add("RemoveIssueLabel:" + number + ":" + name);
+        GetState(owner, repo);
+        var issue = Issues.FirstOrDefault(i => i.Number == number) ?? throw new UploadException("not_found", "Not Found");
+        if (!IssueLabelMap.TryGetValue(number, out var list)) { list = new List<string>(); IssueLabelMap[number] = list; }
+        list.RemoveAll(n => string.Equals(n, name, StringComparison.OrdinalIgnoreCase));
+        issue.Labels = list.ToList();
+        return Task.FromResult(list.Select(n => Labels.First(l => string.Equals(l.Name, n, StringComparison.OrdinalIgnoreCase))).ToList());
+    }
 }

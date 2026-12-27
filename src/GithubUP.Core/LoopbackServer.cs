@@ -94,6 +94,23 @@ public sealed class GitOperationRequest
     public long? RunId { get; set; }
     public string? RepoType { get; set; }
     public string? Filter { get; set; }
+    public string? Color { get; set; }
+    public string? DueOn { get; set; }
+    public int? MilestoneNumber { get; set; }
+    public long? HookId { get; set; }
+    public string? HookUrl { get; set; }
+    public List<string>? Events { get; set; }
+    public string? ContentType { get; set; }
+    public string? Secret { get; set; }
+    public bool? Active { get; set; }
+    public string? Username { get; set; }
+    public string? Permission { get; set; }
+    public List<string>? Topics { get; set; }
+    public string? Org { get; set; }
+    public string? TeamSlug { get; set; }
+    public string? Privacy { get; set; }
+    public List<string>? Labels { get; set; }
+    public string? Label { get; set; }
 }
 
 /// <summary>
@@ -864,6 +881,243 @@ public sealed class LoopbackServer : IAsyncDisposable
                 res["cancelled"] = true;
                 return res;
             }
+            case "label.list":
+            {
+                var labels = await _workbench.ListLabelsAsync(op.AccountId, owner, repo, ct).ConfigureAwait(false);
+                var res = Ok(action, $"仓库 {owner}/{repo} 有 {labels.Count} 个 Label。");
+                res["labels"] = labels.Select(LabelDto).ToList();
+                return res;
+            }
+            case "label.create":
+            {
+                var label = await _workbench.CreateLabelAsync(op.AccountId, owner, repo, op.Name ?? op.Title ?? string.Empty, op.Color ?? string.Empty, op.Description, ct).ConfigureAwait(false);
+                var res = Ok(action, $"已创建 Label {label.Name}（#{label.Color}）。");
+                res["label"] = LabelDto(label);
+                return res;
+            }
+            case "label.update":
+            {
+                var label = await _workbench.UpdateLabelAsync(op.AccountId, owner, repo, op.Name ?? op.Title ?? string.Empty, op.Title is null ? null : op.Title, op.Color, op.Description, ct).ConfigureAwait(false);
+                var res = Ok(action, $"已更新 Label {label.Name}（#{label.Color}）。");
+                res["label"] = LabelDto(label);
+                return res;
+            }
+            case "label.delete":
+            {
+                var name = op.Name ?? op.Title ?? string.Empty;
+                if (op.Confirm != true) throw new UploadException("confirmation_required", "删除 Label 需要显式传入 confirm=true。");
+                await _workbench.DeleteLabelAsync(op.AccountId, owner, repo, name, ct).ConfigureAwait(false);
+                var res = Ok(action, $"已删除 Label {name}。");
+                res["deleted"] = "label:" + name;
+                return res;
+            }
+            case "issue.labels":
+            {
+                if (op.IssueNumber is null) throw new UploadException("invalid_args", "issue.labels 需要 issueNumber。");
+                var labels = await _workbench.ListIssueLabelsAsync(op.AccountId, owner, repo, op.IssueNumber.Value, ct).ConfigureAwait(false);
+                var res = Ok(action, $"Issue #{op.IssueNumber} 有 {labels.Count} 个标签：" + string.Join("、", labels.Select(l => l.Name)));
+                res["labels"] = labels.Select(LabelDto).ToList();
+                res["names"] = labels.Select(l => l.Name).ToList();
+                return res;
+            }
+            case "issue.add_labels":
+            {
+                if (op.IssueNumber is null) throw new UploadException("invalid_args", "issue.add_labels 需要 issueNumber。");
+                var labels = await _workbench.AddIssueLabelsAsync(op.AccountId, owner, repo, op.IssueNumber.Value, op.Labels ?? new List<string>(), ct).ConfigureAwait(false);
+                var res = Ok(action, $"已给 Issue #{op.IssueNumber} 添加标签，当前标签：" + string.Join("、", labels.Select(l => l.Name)));
+                res["labels"] = labels.Select(LabelDto).ToList();
+                res["names"] = labels.Select(l => l.Name).ToList();
+                return res;
+            }
+            case "issue.remove_label":
+            {
+                if (op.IssueNumber is null) throw new UploadException("invalid_args", "issue.remove_label 需要 issueNumber。");
+                var labelName = op.Label ?? op.Name ?? string.Empty;
+                var labels = await _workbench.RemoveIssueLabelAsync(op.AccountId, owner, repo, op.IssueNumber.Value, labelName, ct).ConfigureAwait(false);
+                var res = Ok(action, $"已从 Issue #{op.IssueNumber} 移除标签 {labelName}，当前标签：" + string.Join("、", labels.Select(l => l.Name)));
+                res["labels"] = labels.Select(LabelDto).ToList();
+                res["names"] = labels.Select(l => l.Name).ToList();
+                return res;
+            }
+            case "milestone.list":
+            {
+                var list = await _workbench.ListMilestonesAsync(op.AccountId, owner, repo, op.State ?? "open", ct).ConfigureAwait(false);
+                var res = Ok(action, $"仓库 {owner}/{repo} 有 {list.Count} 个 Milestone（状态 {op.State ?? "open"}）。");
+                res["milestones"] = list.Select(MilestoneDto).ToList();
+                return res;
+            }
+            case "milestone.create":
+            {
+                var m = await _workbench.CreateMilestoneAsync(op.AccountId, owner, repo, op.Title ?? string.Empty, op.Description ?? op.Body, op.DueOn, ct).ConfigureAwait(false);
+                var res = Ok(action, $"已创建 Milestone #{m.Number}：{m.Title}。");
+                res["milestone"] = MilestoneDto(m);
+                return res;
+            }
+            case "milestone.update":
+            {
+                if (op.MilestoneNumber is null) throw new UploadException("invalid_args", "milestone.update 需要 milestoneNumber。");
+                var m = await _workbench.UpdateMilestoneAsync(op.AccountId, owner, repo, op.MilestoneNumber.Value, op.Title, op.State, op.Description ?? op.Body, ct).ConfigureAwait(false);
+                var res = Ok(action, $"已更新 Milestone #{m.Number}（状态 {m.State}）。");
+                res["milestone"] = MilestoneDto(m);
+                return res;
+            }
+            case "milestone.delete":
+            {
+                if (op.MilestoneNumber is null) throw new UploadException("invalid_args", "milestone.delete 需要 milestoneNumber。");
+                if (op.Confirm != true) throw new UploadException("confirmation_required", "删除 Milestone 需要显式传入 confirm=true。");
+                await _workbench.DeleteMilestoneAsync(op.AccountId, owner, repo, op.MilestoneNumber.Value, ct).ConfigureAwait(false);
+                var res = Ok(action, $"已删除 Milestone #{op.MilestoneNumber}。");
+                res["deleted"] = "milestone:" + op.MilestoneNumber.Value;
+                return res;
+            }
+            case "hook.list":
+            {
+                var hooks = await _workbench.ListHooksAsync(op.AccountId, owner, repo, ct).ConfigureAwait(false);
+                var res = Ok(action, $"仓库 {owner}/{repo} 有 {hooks.Count} 个 Webhook。");
+                res["hooks"] = hooks.Select(HookDto).ToList();
+                return res;
+            }
+            case "hook.create":
+            {
+                var hook = await _workbench.CreateHookAsync(op.AccountId, owner, repo, op.HookUrl ?? op.Destination ?? string.Empty, op.Events ?? new List<string>(), op.ContentType, op.Secret, op.Active ?? true, ct).ConfigureAwait(false);
+                var res = Ok(action, $"已创建 Webhook id={hook.Id}（{hook.Config?.Url}）。");
+                res["hook"] = HookDto(hook);
+                return res;
+            }
+            case "hook.update":
+            {
+                if (op.HookId is null) throw new UploadException("invalid_args", "hook.update 需要 hookId。");
+                var hook = await _workbench.UpdateHookAsync(op.AccountId, owner, repo, op.HookId.Value, op.HookUrl ?? op.Destination, op.Events, op.ContentType, op.Secret, op.Active, ct).ConfigureAwait(false);
+                var res = Ok(action, $"已更新 Webhook id={hook.Id}。");
+                res["hook"] = HookDto(hook);
+                return res;
+            }
+            case "hook.delete":
+            {
+                if (op.HookId is null) throw new UploadException("invalid_args", "hook.delete 需要 hookId。");
+                if (op.Confirm != true) throw new UploadException("confirmation_required", "删除 Webhook 需要显式传入 confirm=true。");
+                await _workbench.DeleteHookAsync(op.AccountId, owner, repo, op.HookId.Value, ct).ConfigureAwait(false);
+                var res = Ok(action, $"已删除 Webhook id={op.HookId}。");
+                res["deleted"] = "hook:" + op.HookId.Value;
+                return res;
+            }
+            case "collaborator.list":
+            {
+                var list = await _workbench.ListCollaboratorsAsync(op.AccountId, owner, repo, ct).ConfigureAwait(false);
+                var res = Ok(action, $"仓库 {owner}/{repo} 有 {list.Count} 个协作者。");
+                res["collaborators"] = list.Select(c => new Dictionary<string, object?> { ["id"] = c.Id, ["login"] = c.Login, ["type"] = c.Type, ["htmlUrl"] = c.HtmlUrl, ["roleName"] = c.RoleName, ["admin"] = c.Permissions?.Admin ?? false, ["push"] = c.Permissions?.Push ?? false, ["pull"] = c.Permissions?.Pull ?? false }).ToList();
+                return res;
+            }
+            case "collaborator.add":
+            {
+                var user = op.Username ?? op.Name ?? string.Empty;
+                await _workbench.AddCollaboratorAsync(op.AccountId, owner, repo, user, op.Permission ?? "push", ct).ConfigureAwait(false);
+                var res = Ok(action, $"已添加/邀请协作者 {user}（权限 {op.Permission ?? "push"}）。");
+                res["username"] = user;
+                res["permission"] = op.Permission ?? "push";
+                return res;
+            }
+            case "collaborator.remove":
+            {
+                var user = op.Username ?? op.Name ?? string.Empty;
+                if (op.Confirm != true) throw new UploadException("confirmation_required", "移除协作者需要显式传入 confirm=true。");
+                await _workbench.RemoveCollaboratorAsync(op.AccountId, owner, repo, user, ct).ConfigureAwait(false);
+                var res = Ok(action, $"已移除协作者 {user}。");
+                res["deleted"] = "collaborator:" + user;
+                return res;
+            }
+            case "topic.get":
+            {
+                var topics = await _workbench.GetTopicsAsync(op.AccountId, owner, repo, ct).ConfigureAwait(false);
+                var res = Ok(action, $"仓库 {owner}/{repo} 有 {topics.Count} 个 Topics。");
+                res["topics"] = topics;
+                return res;
+            }
+            case "topic.set":
+            {
+                var topics = await _workbench.SetTopicsAsync(op.AccountId, owner, repo, op.Topics ?? new List<string>(), ct).ConfigureAwait(false);
+                var res = Ok(action, $"已更新仓库 Topics（{topics.Count} 个）。");
+                res["topics"] = topics;
+                return res;
+            }
+            case "page.get":
+            {
+                var pages = await _workbench.GetPagesAsync(op.AccountId, owner, repo, ct).ConfigureAwait(false);
+                var res = Ok(action, pages is null ? $"仓库 {owner}/{repo} 未启用 GitHub Pages。" : $"GitHub Pages 已启用：{pages.Url}（状态 {pages.Status}）。");
+                res["enabled"] = pages is not null;
+                res["pages"] = pages is null ? null : new Dictionary<string, object?> { ["url"] = pages.Url, ["status"] = pages.Status, ["htmlUrl"] = pages.HtmlUrl, ["buildType"] = pages.BuildType, ["cname"] = pages.CName, ["sourceBranch"] = pages.SourceBranch, ["sourcePath"] = pages.SourcePath };
+                return res;
+            }
+            case "page.build":
+            {
+                var build = await _workbench.RequestPagesBuildAsync(op.AccountId, owner, repo, ct).ConfigureAwait(false);
+                var res = Ok(action, $"已请求重建 GitHub Pages（状态 {build.Status}）。");
+                res["build"] = new Dictionary<string, object?> { ["status"] = build.Status, ["url"] = build.Url, ["commit"] = build.Commit, ["createdAt"] = build.CreatedAt, ["updatedAt"] = build.UpdatedAt };
+                return res;
+            }
+            case "page.enable":
+            {
+                await _workbench.EnablePagesAsync(op.AccountId, owner, repo, op.Branch ?? "main", op.Path ?? "/", ct).ConfigureAwait(false);
+                var res = Ok(action, $"已启用/设置 GitHub Pages 来源 {op.Branch ?? "main"}{op.Path ?? "/"}。");
+                res["enabled"] = true;
+                return res;
+            }
+            case "page.disable":
+            {
+                if (op.Confirm != true) throw new UploadException("confirmation_required", "停用 GitHub Pages 需要显式传入 confirm=true。");
+                await _workbench.DisablePagesAsync(op.AccountId, owner, repo, ct).ConfigureAwait(false);
+                var res = Ok(action, $"已停用仓库 {owner}/{repo} 的 GitHub Pages。");
+                res["deleted"] = "pages";
+                return res;
+            }
+            case "org.list":
+            {
+                var orgs = await _workbench.ListOrganizationsAsync(op.AccountId, ct).ConfigureAwait(false);
+                var res = Ok(action, $"当前账号加入了 {orgs.Count} 个组织。");
+                res["organizations"] = orgs.Select(o => new Dictionary<string, object?> { ["id"] = o.Id, ["login"] = o.Login, ["description"] = o.Description, ["url"] = o.Url }).ToList();
+                return res;
+            }
+            case "team.list":
+            {
+                if (string.IsNullOrWhiteSpace(op.Org)) throw new UploadException("invalid_args", "team.list 需要 org（组织登录名）。");
+                var teams = await _workbench.ListOrgTeamsAsync(op.AccountId, op.Org!.Trim(), ct).ConfigureAwait(false);
+                var res = Ok(action, $"组织 {op.Org} 有 {teams.Count} 个团队。");
+                res["teams"] = teams.Select(TeamDto).ToList();
+                return res;
+            }
+            case "team.members":
+            {
+                if (string.IsNullOrWhiteSpace(op.Org) || string.IsNullOrWhiteSpace(op.TeamSlug)) throw new UploadException("invalid_args", "team.members 需要 org 与 teamSlug。");
+                var members = await _workbench.ListTeamMembersAsync(op.AccountId, op.Org!.Trim(), op.TeamSlug!.Trim(), ct).ConfigureAwait(false);
+                var res = Ok(action, $"团队 {op.TeamSlug} 有 {members.Count} 个成员。");
+                res["members"] = members.Select(m => new Dictionary<string, object?> { ["id"] = m.Id, ["login"] = m.Login, ["htmlUrl"] = m.HtmlUrl, ["type"] = m.Type }).ToList();
+                return res;
+            }
+            case "team.repos":
+            {
+                if (string.IsNullOrWhiteSpace(op.Org) || string.IsNullOrWhiteSpace(op.TeamSlug)) throw new UploadException("invalid_args", "team.repos 需要 org 与 teamSlug。");
+                var repos = await _workbench.ListTeamReposAsync(op.AccountId, op.Org!.Trim(), op.TeamSlug!.Trim(), ct).ConfigureAwait(false);
+                var res = Ok(action, $"团队 {op.TeamSlug} 关联 {repos.Count} 个仓库。");
+                res["repositories"] = repos.Select(RepoDto).ToList();
+                return res;
+            }
+            case "team.create":
+            {
+                if (string.IsNullOrWhiteSpace(op.Org)) throw new UploadException("invalid_args", "team.create 需要 org。");
+                var team = await _workbench.CreateTeamAsync(op.AccountId, op.Org!.Trim(), op.Name ?? string.Empty, op.Description ?? op.Body, op.Privacy ?? "closed", ct).ConfigureAwait(false);
+                var res = Ok(action, $"已创建团队 {team.Name}（slug={team.Slug}）。");
+                res["team"] = TeamDto(team);
+                return res;
+            }
+            case "team.delete":
+            {
+                if (string.IsNullOrWhiteSpace(op.Org) || string.IsNullOrWhiteSpace(op.TeamSlug)) throw new UploadException("invalid_args", "team.delete 需要 org 与 teamSlug。");
+                if (op.Confirm != true) throw new UploadException("confirmation_required", "删除团队需要显式传入 confirm=true。");
+                await _workbench.DeleteTeamAsync(op.AccountId, op.Org!.Trim(), op.TeamSlug!.Trim(), ct).ConfigureAwait(false);
+                var res = Ok(action, $"已删除团队 {op.TeamSlug}。");
+                res["deleted"] = "team:" + op.TeamSlug;
+                return res;
+            }
             default:
                 throw new UploadException("invalid_args", "未知的 action：" + (op.Action ?? "(空)") + "。可用：upload、repo.get/list/update/delete/upload/download/star/unstar/starred/fork、file.read/write/delete/download、branch.list/create/delete、tag.list/create/delete、commit.list/get/compare、release.list/create/update/delete/delete_asset、issue.list/create/update/comment/comments、pull.list/create/update/merge/files、action.list/rerun/cancel。");
         }
@@ -971,6 +1225,11 @@ public sealed class LoopbackServer : IAsyncDisposable
         ["createdAt"] = r.CreatedAt,
         ["updatedAt"] = r.UpdatedAt,
     };
+
+    private static Dictionary<string, object?> LabelDto(GitHubLabel l) => new() { ["name"] = l.Name, ["color"] = l.Color, ["description"] = l.Description };
+    private static Dictionary<string, object?> MilestoneDto(GitHubMilestone m) => new() { ["number"] = m.Number, ["title"] = m.Title, ["description"] = m.Description, ["state"] = m.State, ["openIssues"] = m.OpenIssues, ["closedIssues"] = m.ClosedIssues, ["dueOn"] = m.DueOn, ["htmlUrl"] = m.HtmlUrl };
+    private static Dictionary<string, object?> HookDto(GitHubHook h) => new() { ["id"] = h.Id, ["name"] = h.Name, ["active"] = h.Active, ["events"] = h.Events, ["config"] = h.Config is null ? null : new Dictionary<string, object?> { ["url"] = h.Config.Url, ["contentType"] = h.Config.ContentType, ["insecureSsl"] = h.Config.InsecureSsl }, ["htmlUrl"] = h.HtmlUrl, ["createdAt"] = h.CreatedAt, ["updatedAt"] = h.UpdatedAt };
+    private static Dictionary<string, object?> TeamDto(GitHubTeam t) => new() { ["id"] = t.Id, ["name"] = t.Name, ["slug"] = t.Slug, ["description"] = t.Description, ["privacy"] = t.Privacy, ["permission"] = t.Permission };
 
     private static Dictionary<string, object?> RepoDto(GitHubRepo r) => new()
     {

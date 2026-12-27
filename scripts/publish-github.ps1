@@ -7,7 +7,7 @@
     $env:GITHUBUP_PUBLISH_TOKEN = 'github_pat_...'   或   github_pat_... 经典 ghp_... 均可
     powershell -NoProfile -ExecutionPolicy Bypass -File scripts\publish-github.ps1
 
-  默认：仓库 GithubUP 私人可见；发布 v0.7.0；上传 pack\ 下的 fdd 安装包与绿色包。
+  默认：仓库 GithubUP 私人可见；发布 v0.8.0；上传 pack\ 下的 fdd 安装包与绿色包。
   如仓库已存在：只更新源码（--ff 推送）并覆盖同名 Release 附件。
 #>
 param(
@@ -17,7 +17,7 @@ param(
     [switch]$Public,
     [switch]$SkipSource,
     [switch]$SkipRelease,
-    [string]$Tag = 'v0.7.0',
+    [string]$Tag = 'v0.8.0',
     [string]$SetupFile = '',
     [string]$PortableFile = ''
 )
@@ -26,12 +26,12 @@ $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path -Parent $PSScriptRoot
 Set-Location $repoRoot
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-$version = '0.7.0'
+$version = '0.8.0'
 if (-not $Token) { throw '没有 GitHub 令牌：请设置环境变量 GITHUBUP_PUBLISH_TOKEN（或传 -Token），然后重新运行。' }
 
 $apiHeaders = @{
     Authorization = "Bearer $Token"
-    'User-Agent' = 'GithubUP-Publisher/0.7.0'
+    'User-Agent' = 'GithubUP-Publisher/0.8.0'
     Accept = 'application/vnd.github+json'
     'X-GitHub-Api-Version' = '2022-11-28'
 }
@@ -182,11 +182,11 @@ GithubUP $version · 发布说明
 发布形态：框架依赖版（不含自包含 .NET 运行时）。目标电脑需要先安装 .NET 8 Desktop Runtime（x64）：https://dotnet.microsoft.com/download/dotnet/8.0
 Git 已随包内置 PortableGit，安装时会为当前用户配置 PATH（只追加 git\cmd）与 GITHUBUP_GIT_PATH，卸载时移除。
 
-本次更新（0.7.0）：
-1. 新增「GitHub 工作台」页面：账号/仓库快速选择；分支与 Tag 列表/创建/删除；提交历史/详情/Patch 与 base…head 比较；Issues 列表/新建/编辑/关闭/重新打开/评论；Pull Requests 列表/新建/关闭/重新打开/合并（merge/squash/rebase）/文件变更；Actions 运行列表/重新运行/取消；GitHub API 支持 Star/Unstar/Fork。
-2. 插件 github_up 0.7.0 全功能同步：新增 repo.list（类型 all/public/private/internal/mine/org/fork/archived、关键字过滤，无需 owner/repo）、repo.star/unstar/starred/fork、repo.download/file.download（真实文件夹/文件不压缩，LFS 自动还原）、branch.list、tag.list/create/delete、commit.list/get/compare、issue.list/create/update/comment/comments、pull.list/create/update/merge/files、action.list/rerun/cancel；回环 /v1/ops 全部支持。
-3. 保留 0.6.0 全部能力：中文上传文件名转英文全拼；Release already_exists 自动恢复（改名/覆盖/分卷组回滚整组改名）；账号仓库列表与类型快速选择；文件夹不压缩、只有单个文件超过限制才仅存储分卷；Git LFS、仓库下载等。
-4. 测试扩充为 52 项并全部通过；仍为框架依赖版（需 .NET 8 Desktop Runtime x64），内置 PortableGit（含 git-lfs）、7-Zip 命令行与 TinyPinyin.dll。
+本次更新（0.8.0）：
+1. 标签功能：仓库 Labels 列表/新建/更新（重命名/颜色/说明）/删除；Issue/PR 查看标签、添加/移除标签；工作台新增「标签管理」页与 Issues 页标签操作。
+2. 更多 GitHub 能力：Milestones、Webhooks、协作者（pull/triage/push/maintain/admin）、Topics、GitHub Pages（查询/重建/启用/停用）、组织与 Teams（列表/成员/仓库/创建/删除）核心 API、回环与插件全部同步。
+3. 插件新增 label.*、issue.labels/add_labels/remove_label、milestone.*、hook.*、collaborator.*、topic.*、page.*、org.list、team.*；删除类需 confirm=true。
+4. 保留 0.7.0 工作台（分支/Tag/提交/Issue/PR/Actions/Star/Fork）与 0.6.0 能力；52 项测试全部通过；仍为框架依赖版。
 
 附件：
 - GithubUP-$version-win-x64-fdd-setup.exe：Inno Setup 安装包（当前用户安装，自带 PortableGit，含协议、免责声明、扩展文件与文档）
@@ -204,7 +204,7 @@ Git 已随包内置 PortableGit，安装时会为当前用户配置 PATH（只�
     $existing = Invoke-Api -Method Get -Path "/repos/$Owner/$Repo/releases/$($release.id)/assets?per_page=100"
     $uploadHeaders = @{
         Authorization = "Bearer $Token"
-        'User-Agent' = 'GithubUP-Publisher/0.7.0'
+        'User-Agent' = 'GithubUP-Publisher/0.8.0'
         Accept = 'application/vnd.github+json'
         'X-GitHub-Api-Version' = '2022-11-28'
     }

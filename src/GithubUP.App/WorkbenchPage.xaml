@@ -129,6 +129,11 @@
                                     <TextBox x:Name="IssueCommentBox" Style="{StaticResource InputBox}" Width="200" Height="30" FontSize="12" ToolTip="给选中 Issue 添加评论"/>
                                     <Button Content="发表评论" Style="{StaticResource SmallButton}" Click="CommentIssueButton_Click" Margin="6,0,0,0"/>
                                 </WrapPanel>
+                                <WrapPanel Margin="0,0,0,6">
+                                    <TextBox x:Name="IssueLabelBox" Style="{StaticResource InputBox}" Width="150" Height="30" FontSize="12" ToolTip="标签名；多个用逗号分隔（需为仓库已有标签，可在「标签管理」页创建/查看）"/>
+                                    <Button Content="添加标签" Style="{StaticResource SmallButton}" Click="AddIssueLabelButton_Click" Margin="6,0,0,0"/>
+                                    <Button Content="移除标签" Style="{StaticResource SmallButton}" Click="RemoveIssueLabelButton_Click" Margin="6,0,0,0"/>
+                                </WrapPanel>
                             </StackPanel>
                             <ListBox x:Name="IssueList" Background="Transparent" BorderThickness="0" FontSize="12" DisplayMemberPath="Label" SelectionChanged="IssueList_SelectionChanged"/>
                         </DockPanel>
@@ -185,6 +190,36 @@
                         <Button Content="取消选中运行" Style="{StaticResource SmallButton}" Click="CancelRunButton_Click" Margin="0,0"/>
                     </StackPanel>
                     <ListBox x:Name="RunList" Grid.Row="1" Margin="0,8,0,0" Background="Transparent" BorderThickness="0" FontFamily="Consolas, Microsoft YaHei UI" FontSize="12" DisplayMemberPath="Label"/>
+                </Grid>
+            </TabItem>
+            <TabItem Header="标签管理">
+                <Grid Margin="0,10,0,0">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="1.05*"/><ColumnDefinition Width="12"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                    <Border Style="{StaticResource Card}" Padding="12">
+                        <DockPanel>
+                            <StackPanel DockPanel.Dock="Top">
+                                <TextBlock Text="仓库 Labels（标签）" FontWeight="SemiBold" Foreground="{StaticResource TextBrush}"/>
+                                <WrapPanel Margin="0,6,0,4">
+                                    <Button Content="加载仓库标签" Style="{StaticResource SmallButton}" Click="LoadLabelsButton_Click" Margin="0,0,6,4"/>
+                                    <Button Content="删除选中标签" Style="{StaticResource SmallButton}" Click="DeleteLabelButton_Click" Margin="0,0,6,4"/>
+                                </WrapPanel>
+                                <WrapPanel Margin="0,0,0,4">
+                                    <TextBox x:Name="LabelNameBox" Style="{StaticResource InputBox}" Width="120" Height="30" FontSize="12" ToolTip="标签名称，如 bug、enhancement"/>
+                                    <TextBox x:Name="LabelColorBox" Style="{StaticResource InputBox}" Width="75" Height="30" FontSize="12" Margin="6,0" ToolTip="6 位十六进制颜色（不含 #），如 ff8800"/>
+                                    <TextBox x:Name="LabelDescBox" Style="{StaticResource InputBox}" Width="130" Height="30" FontSize="12" ToolTip="可选：标签说明"/>
+                                </WrapPanel>
+                                <WrapPanel Margin="0,0,0,6">
+                                    <Button Content="新建标签" Style="{StaticResource SmallButton}" Click="CreateLabelButton_Click" Margin="0,0,6,0"/>
+                                    <Button Content="重命名选中标签" Style="{StaticResource SmallButton}" Click="RenameLabelButton_Click" Margin="0,0,6,0" ToolTip="选中一个标签，在名称/颜色/说明框中修改后点击（名称留空则只改颜色/说明）"/>
+                                    <Button Content="更新颜色/说明" Style="{StaticResource SmallButton}" Click="UpdateLabelButton_Click"/>
+                                </WrapPanel>
+                            </StackPanel>
+                            <ListBox x:Name="LabelList" Background="Transparent" BorderThickness="0" FontFamily="Consolas, Microsoft YaHei UI" FontSize="12" DisplayMemberPath="Label"/>
+                        </DockPanel>
+                    </Border>
+                    <Border Grid.Column="2" Style="{StaticResource Card}" Padding="10">
+                        <TextBox x:Name="LabelOutputBox" Style="{StaticResource MultilineBox}" IsReadOnly="True" BorderThickness="0" Background="Transparent" FontFamily="Consolas, Microsoft YaHei UI" FontSize="12" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" Text="在左侧加载/新建/更新/删除仓库标签；选中 Issue 后可在 Issues 页给它添加或移除标签。"/>
+                    </Border>
                 </Grid>
             </TabItem>
         </TabControl>

@@ -4,7 +4,7 @@ namespace GithubUP.Core;
 public static class AppPaths
 {
     public const string AppName = "GithubUP";
-    public const string Version = "0.7.0";
+    public const string Version = "0.8.0";
     public const string Author = "ManYi（LuLu）";
     public const string AuthorEmail = "womanyi2023@outlook.com";
     public const string License = "GPL-3.0-or-later";

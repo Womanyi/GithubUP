@@ -35,7 +35,7 @@ const PARAMETERS = {
   properties: {
     action: {
       type: 'string',
-      enum: ['upload', 'repo.list', 'repo.get', 'repo.update', 'repo.delete', 'repo.upload', 'repo.download', 'repo.star', 'repo.unstar', 'repo.starred', 'repo.fork', 'file.read', 'file.write', 'file.delete', 'file.download', 'branch.list', 'branch.create', 'branch.delete', 'tag.list', 'tag.create', 'tag.delete', 'commit.list', 'commit.get', 'commit.compare', 'release.list', 'release.create', 'release.update', 'release.delete', 'release.delete_asset', 'issue.list', 'issue.create', 'issue.update', 'issue.comment', 'issue.comments', 'pull.list', 'pull.create', 'pull.update', 'pull.merge', 'pull.files', 'action.list', 'action.rerun', 'action.cancel'],
+      enum: ['upload', 'repo.list', 'repo.get', 'repo.update', 'repo.delete', 'repo.upload', 'repo.download', 'repo.star', 'repo.unstar', 'repo.starred', 'repo.fork', 'file.read', 'file.write', 'file.delete', 'file.download', 'branch.list', 'branch.create', 'branch.delete', 'tag.list', 'tag.create', 'tag.delete', 'commit.list', 'commit.get', 'commit.compare', 'release.list', 'release.create', 'release.update', 'release.delete', 'release.delete_asset', 'issue.list', 'issue.create', 'issue.update', 'issue.comment', 'issue.comments', 'pull.list', 'pull.create', 'pull.update', 'pull.merge', 'pull.files', 'action.list', 'action.rerun', 'action.cancel', 'issue.labels', 'issue.add_labels', 'issue.remove_label', 'label.list', 'label.create', 'label.update', 'label.delete', 'milestone.list', 'milestone.create', 'milestone.update', 'milestone.delete', 'hook.list', 'hook.create', 'hook.update', 'hook.delete', 'collaborator.list', 'collaborator.add', 'collaborator.remove', 'topic.get', 'topic.set', 'page.get', 'page.build', 'page.enable', 'page.disable', 'org.list', 'team.list', 'team.members', 'team.repos', 'team.create', 'team.delete'],
       description: '省略或 upload：按 mode 上传/同步/发布附件。repo.list 列出账号可访问仓库；repo.get/update/delete/upload/download/star/unstar/starred/fork 访问与管理仓库/下载/Star/Fork；file.read/write/delete/download 读写删下载文件；branch.list/create/delete、tag.list/create/delete 管理分支与 Tag；commit.list/get/compare 查看提交历史/详情/比较；release.* 管理 Releases 与附件；issue.* 管理 Issue；pull.* 管理 Pull Request；action.* 查看/重跑/取消 Actions 运行。',
     },
     mode: {
@@ -100,6 +100,26 @@ const PARAMETERS = {
     commitTitle: { type: 'string', description: 'pull.merge 可选：合并提交标题。' },
     commitMessage: { type: 'string', description: 'pull.merge 可选：合并提交说明。' },
     runId: { type: 'number', description: 'action.rerun / action.cancel 的 Actions 运行编号。' },
+    labels: { type: 'array', items: { type: 'string' }, description: 'issue.add_labels 的标签名列表（需为仓库已有标签）；也可为 issue.create/update 提供（自动创建不存在的标签由 GitHub 决定）。' },
+    label: { type: 'string', description: 'issue.remove_label 要移除的单个标签名。' },
+    color: { type: 'string', description: 'label.create/update 的 6 位十六进制颜色（不含 #）。' },
+    name: { type: 'string', description: 'label.create/update/delete 的标签名（label.update 时为旧名）；release.create/update 的 Release 标题。' },
+    title: { type: 'string', description: 'label.update 的新标签名；milestone/issue/pull 的标题；issue.create/update、pull.create/update、milestone.create/update 可用。' },
+    description: { type: 'string', description: 'label/milestone/team 的说明；repo.update 的仓库描述。' },
+    milestoneNumber: { type: 'number', description: 'milestone.update/delete 的 Milestone 编号。' },
+    dueOn: { type: 'string', description: 'milestone.create 可选截止日期（ISO 8601）。' },
+    hookUrl: { type: 'string', description: 'hook.create/update 的 Webhook https 地址。' },
+    hookId: { type: 'number', description: 'hook.update/delete 的 Webhook 编号。' },
+    events: { type: 'array', items: { type: 'string' }, description: 'Webhook 订阅事件列表，默认 ["push"]。' },
+    contentType: { type: 'string', enum: ['json', 'form'], description: 'Webhook 载荷格式，默认 json。' },
+    secret: { type: 'string', description: 'Webhook 可选密钥。' },
+    active: { type: 'boolean', description: 'Webhook 是否启用。' },
+    username: { type: 'string', description: 'collaborator.add/remove 的 GitHub 用户名。' },
+    permission: { type: 'string', enum: ['pull', 'triage', 'push', 'maintain', 'admin'], description: 'collaborator.add 权限，默认 push。' },
+    topics: { type: 'array', items: { type: 'string' }, description: 'topic.set 的仓库主题列表。' },
+    org: { type: 'string', description: '组织登录名（team.* 必填）。' },
+    teamSlug: { type: 'string', description: '团队 slug（team.members/repos/delete 必填）。' },
+    privacy: { type: 'string', enum: ['closed', 'secret'], description: 'team.create 隐私设置，默认 closed。' },
     accountId: { type: 'string', description: '可选：使用哪个已保存的 GithubUP 账号；省略用默认账号。' },
   },
   required: [],
@@ -273,6 +293,7 @@ const OPS_ACTIONS = [
   'issue.list', 'issue.create', 'issue.update', 'issue.comment', 'issue.comments',
   'pull.list', 'pull.create', 'pull.update', 'pull.merge', 'pull.files',
   'action.list', 'action.rerun', 'action.cancel',
+  'issue.labels', 'issue.add_labels', 'issue.remove_label', 'label.list', 'label.create', 'label.update', 'label.delete', 'milestone.list', 'milestone.create', 'milestone.update', 'milestone.delete', 'hook.list', 'hook.create', 'hook.update', 'hook.delete', 'collaborator.list', 'collaborator.add', 'collaborator.remove', 'topic.get', 'topic.set', 'page.get', 'page.build', 'page.enable', 'page.disable', 'org.list', 'team.list', 'team.members', 'team.repos', 'team.create', 'team.delete',
 ]
 
 function validateArgs(args) {
@@ -336,6 +357,28 @@ function validateArgs(args) {
   if (args.state !== undefined && ['issue.update', 'pull.update'].includes(action) && !['open', 'closed'].includes(args.state)) return 'update 的 state 只能是 open 或 closed。'
   if (['action.rerun', 'action.cancel'].includes(action) && !Number.isFinite(args.runId)) return `${action} 需要 runId（数字）。`
   if ((action === 'repo.delete' || action === 'release.delete' || action === 'release.delete_asset' || action === 'tag.delete') && args.confirm !== true) return `${action} 是不可恢复的删除操作，需要显式传入 confirm=true。`
+  if (action === 'issue.add_labels' && !Number.isFinite(args.issueNumber)) return 'issue.add_labels 需要 issueNumber。'
+  if (action === 'issue.add_labels' && (!Array.isArray(args.labels) || args.labels.length === 0 || args.labels.some((x) => typeof x !== 'string' || x.trim() === ''))) return 'issue.add_labels 需要 labels（一个或多个标签名字符串）。'
+  if (action === 'issue.remove_label' && !Number.isFinite(args.issueNumber)) return 'issue.remove_label 需要 issueNumber。'
+  if (action === 'issue.remove_label' && (typeof args.label !== 'string' || args.label.trim() === '')) return 'issue.remove_label 需要 label（要移除的标签名）。'
+  if (action === 'issue.labels' && !Number.isFinite(args.issueNumber)) return 'issue.labels 需要 issueNumber。'
+  if (['label.create'].includes(action) && ((typeof args.name !== 'string' || args.name.trim() === '') || (typeof args.color !== 'string' || args.color.replace('#','').trim() === ''))) return 'label.create 需要 name 与 color（6 位十六进制，不含 #）。'
+  if (['label.update', 'label.delete'].includes(action) && (typeof args.name !== 'string' || args.name.trim() === '')) return action + ' 需要 name（标签名）。'
+  if (action === 'label.delete' && args.confirm !== true) return 'label.delete 需要显式传入 confirm=true。'
+  if (action === 'milestone.create' && (typeof args.title !== 'string' || args.title.trim() === '')) return 'milestone.create 需要 title。'
+  if (['milestone.update', 'milestone.delete'].includes(action) && !Number.isFinite(args.milestoneNumber)) return action + ' 需要 milestoneNumber（数字）。'
+  if (action === 'milestone.delete' && args.confirm !== true) return 'milestone.delete 需要显式传入 confirm=true。'
+  if (action === 'hook.create' && (typeof args.hookUrl !== 'string' || !/^https:\/\//.test(args.hookUrl))) return 'hook.create 需要 https 的 hookUrl。'
+  if (['hook.update', 'hook.delete'].includes(action) && !Number.isFinite(args.hookId)) return action + ' 需要 hookId（数字）。'
+  if (action === 'hook.delete' && args.confirm !== true) return 'hook.delete 需要显式传入 confirm=true。'
+  if (action === 'collaborator.add' && (typeof args.username !== 'string' || args.username.trim() === '')) return 'collaborator.add 需要 username。'
+  if (action === 'collaborator.remove') { if (typeof args.username !== 'string' || args.username.trim() === '') return 'collaborator.remove 需要 username。'; if (args.confirm !== true) return 'collaborator.remove 需要显式传入 confirm=true。' }
+  if (action === 'topic.set' && (!Array.isArray(args.topics) || args.topics.some((x) => typeof x !== 'string'))) return 'topic.set 需要 topics（字符串数组，可为空数组清空）。'
+  if (['team.list', 'team.create'].includes(action) && (typeof args.org !== 'string' || args.org.trim() === '')) return action + ' 需要 org。'
+  if (['team.members', 'team.repos', 'team.delete'].includes(action) && ((typeof args.org !== 'string' || args.org.trim() === '') || (typeof args.teamSlug !== 'string' || args.teamSlug.trim() === ''))) return action + ' 需要 org 与 teamSlug。'
+  if (action === 'team.create' && (typeof args.name !== 'string' || args.name.trim() === '')) return 'team.create 需要 name（团队名称）。'
+  if (action === 'team.delete' && args.confirm !== true) return 'team.delete 需要显式传入 confirm=true。'
+  if (['page.disable'].includes(action) && args.confirm !== true) return 'page.disable 需要显式传入 confirm=true。'
   return null
 }
 
@@ -345,12 +388,13 @@ function buildOperationBody(args, action) {
     body.owner = args.owner.trim()
     body.repo = args.repo.trim()
   }
-  for (const key of ['accountId', 'branch', 'from', 'path', 'sha', 'message', 'tag', 'name', 'body', 'description', 'homepage', 'visibility', 'destination', 'state', 'title', 'head', 'base', 'baseRef', 'mergeMethod', 'commitTitle', 'commitMessage', 'repoType', 'filter']) {
+  for (const key of ['accountId', 'branch', 'from', 'path', 'sha', 'message', 'tag', 'name', 'body', 'description', 'homepage', 'visibility', 'destination', 'state', 'title', 'head', 'base', 'baseRef', 'mergeMethod', 'commitTitle', 'commitMessage', 'repoType', 'filter', 'color', 'dueOn', 'hookUrl', 'contentType', 'secret', 'username', 'permission', 'org', 'teamSlug', 'privacy', 'label']) {
     if (typeof args[key] === 'string') body[key] = args[key]
   }
   if (typeof args.content === 'string') body.content = args.content
   if (Array.isArray(args.paths)) body.paths = args.paths
-  for (const key of ['draft', 'prerelease', 'archived', 'confirm']) {
+  for (const key of ['labels', 'events', 'topics']) { if (Array.isArray(args[key])) body[key] = args[key] }
+  for (const key of ['draft', 'prerelease', 'archived', 'confirm', 'active']) {
     if (typeof args[key] === 'boolean') body[key] = args[key]
   }
   if (Number.isFinite(args.releaseId)) body.releaseId = args.releaseId
@@ -358,6 +402,8 @@ function buildOperationBody(args, action) {
   if (Number.isFinite(args.issueNumber)) body.issueNumber = args.issueNumber
   if (Number.isFinite(args.pullNumber)) body.pullNumber = args.pullNumber
   if (Number.isFinite(args.runId)) body.runId = args.runId
+  if (Number.isFinite(args.milestoneNumber)) body.milestoneNumber = args.milestoneNumber
+  if (Number.isFinite(args.hookId)) body.hookId = args.hookId
   return body
 }
 

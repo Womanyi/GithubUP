@@ -2,6 +2,17 @@
 
 本项目每次发布都记录在这里。安装包内的 docs 文件夹带一份副本。
 
+## 0.8.0 — 2026-12-27
+
+### 新增：标签与 GitHub 扩展管理
+- **标签（Labels）功能**：
+  - 仓库标签管理：列出、新建（名称/颜色/说明）、更新（重命名/颜色/说明）、删除仓库标签。
+  - Issue / PR 标签：查看当前标签、给选中 Issue 或 PR 添加一个或多个已有标签（逗号分隔）、移除指定标签；标签变更后自动刷新列表并显示当前标签。
+  - 工作台「Issues」页新增添加标签/移除标签控件；新增「标签管理」页（加载/新建/更新/重命名/删除仓库标签）。GitHub 上 PR 与 Issue 共用标签接口，因此对 Issue 的标签操作同样适用于 Pull Request。
+  - 插件与回环新增 label.list/create/update/delete、issue.labels/add_labels/remove_label（labels 字符串数组、label 单个标签名；删除仓库标签需 confirm=true）。
+- **更多 GitHub 能力（核心 API + 回环 /v1/ops + 插件 0.8.0）**：Milestones 列出/创建/更新/删除（milestone.*）、仓库 Webhooks 列出/创建/更新/删除（hook.*，仅 https、默认 json/push）、协作者列出/添加/移除（collaborator.*，权限 pull/triage/push/maintain/admin）、仓库 Topics 获取/设置（topic.get/set）、GitHub Pages 查询/请求重建/启用/停用（page.get/build/enable/disable）、组织与 Teams 列表/成员/仓库/创建/删除（org.list、team.list/members/repos/create/delete）。删除类操作需显式 confirm=true，插件说明已同步。
+- 保留 0.7.0 工作台（分支/Tag/提交/Issue/PR/Actions/Star/Fork）与 0.6.0 能力（中文上传文件名全拼、Release already_exists 自动恢复、仓库列表快速选择、文件夹不压缩仅单文件超限分卷、LFS、下载）。
+- 自动化测试 **52 项**全部通过（工作台与回环测试包含标签 CRUD 及 Issue 标签添加/移除）；发布包更新为 0.8.0，仍为框架依赖版。
 ## 0.7.0 — 2026-12-27
 
 ### 新增

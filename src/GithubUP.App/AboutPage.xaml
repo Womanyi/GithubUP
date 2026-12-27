@@ -95,7 +95,7 @@
             </Border>
 
             <TextBlock Style="{StaticResource Muted}" Margin="2,14,0,0" FontSize="11.5" HorizontalAlignment="Center"
-                       Text="GithubUP v0.7.0 · 软件按「现状」提供 · 详见用户协议与免责声明"/>
+                       Text="GithubUP v0.8.0 · 软件按「现状」提供 · 详见用户协议与免责声明"/>
         </StackPanel>
     </ScrollViewer>
 </UserControl>

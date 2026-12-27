@@ -528,4 +528,126 @@ public partial class WorkbenchPage : UserControl, INavigable
         if (MessageBox.Show(Window.GetWindow(this), $"确定取消 Actions run {run.Id}（{run.Name}）吗？", "取消运行", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return;
         await GuardAsync(async () => { await _wb.CancelWorkflowRunAsync(AccountId, target.Value.Owner, target.Value.Repo, run.Id); SetStatus($"已请求取消 Actions run {run.Id}（{run.Name}）。", false, true); });
     }
+
+    // ───────── 标签（仓库 Labels / Issue 与 PR 标签） ─────────
+    private List<GitHubLabel> _labels = new();
+
+    private static List<string> SplitLabels(string text) => text.Split(new[] { ',', '，', ';', '；' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+    private static string LabelNames(IEnumerable<GitHubLabel> labels) => string.Join("、", labels.Select(l => l.Name));
+
+    private async void AddIssueLabelButton_Click(object sender, RoutedEventArgs e)
+    {
+        var target = Target();
+        if (target is null) return;
+        if (IssueList.SelectedIndex < 0 || IssueList.SelectedIndex >= _issues.Count) { SetStatus("请先在 Issues 列表中选择一个 Issue 或 PR。", true); return; }
+        var number = _issues[IssueList.SelectedIndex].Number;
+        var names = SplitLabels(IssueLabelBox.Text);
+        if (names.Count == 0) { SetStatus("请在标签输入框中填写标签名（多个用逗号分隔）。", true); return; }
+        await GuardAsync(async () =>
+        {
+            var labels = await _wb.AddIssueLabelsAsync(AccountId, target.Value.Owner, target.Value.Repo, number, names);
+            IssueLabelBox.Text = string.Empty;
+            await LoadIssuesCoreAsync(target.Value.Owner, target.Value.Repo);
+            IssueOutputBox.Text = $"Issue #{number} 当前标签：{(labels.Count == 0 ? "（无）" : LabelNames(labels))}";
+            SetStatus($"已给 #{number} 添加标签：{string.Join("、", names)}。", false, true);
+        });
+    }
+
+    private async void RemoveIssueLabelButton_Click(object sender, RoutedEventArgs e)
+    {
+        var target = Target();
+        if (target is null) return;
+        if (IssueList.SelectedIndex < 0 || IssueList.SelectedIndex >= _issues.Count) { SetStatus("请先在 Issues 列表中选择一个 Issue 或 PR。", true); return; }
+        var number = _issues[IssueList.SelectedIndex].Number;
+        var names = SplitLabels(IssueLabelBox.Text);
+        if (names.Count == 0) { SetStatus("请在标签输入框中填写要移除的标签名（多个用逗号分隔）。", true); return; }
+        await GuardAsync(async () =>
+        {
+            List<GitHubLabel> remaining = _issues[IssueList.SelectedIndex].Labels.Select(n => new GitHubLabel { Name = n }).ToList();
+            foreach (var name in names)
+            {
+                remaining = await _wb.RemoveIssueLabelAsync(AccountId, target.Value.Owner, target.Value.Repo, number, name);
+            }
+
+            IssueLabelBox.Text = string.Empty;
+            await LoadIssuesCoreAsync(target.Value.Owner, target.Value.Repo);
+            IssueOutputBox.Text = $"Issue #{number} 当前标签：{(remaining.Count == 0 ? "（无）" : LabelNames(remaining))}";
+            SetStatus($"已从 #{number} 移除标签：{string.Join("、", names)}。", false, true);
+        });
+    }
+
+    private async Task LoadLabelsCoreAsync(string owner, string repo)
+    {
+        _labels = await _wb.ListLabelsAsync(AccountId, owner, repo);
+        LabelList.ItemsSource = _labels.Select(l => new ItemVm { Label = $"{l.Name}  #{l.Color}  {(string.IsNullOrEmpty(l.Description) ? string.Empty : "· " + l.Description)}" }).ToList();
+        LabelOutputBox.Text = $"仓库 {owner}/{repo} 共有 {_labels.Count} 个标签：\n" + string.Join("\n", _labels.Select(l => $"  {l.Name}  #{l.Color}  {l.Description}"));
+    }
+
+    private async void LoadLabelsButton_Click(object sender, RoutedEventArgs e)
+    {
+        var target = Target();
+        if (target is null) return;
+        await GuardAsync(async () => { await LoadLabelsCoreAsync(target.Value.Owner, target.Value.Repo); SetStatus($"已加载 {_labels.Count} 个仓库标签。", false, true); });
+    }
+
+    private async void CreateLabelButton_Click(object sender, RoutedEventArgs e)
+    {
+        var target = Target();
+        if (target is null) return;
+        await GuardAsync(async () =>
+        {
+            var created = await _wb.CreateLabelAsync(AccountId, target.Value.Owner, target.Value.Repo, LabelNameBox.Text, LabelColorBox.Text, LabelDescBox.Text);
+            LabelNameBox.Text = string.Empty;
+            LabelColorBox.Text = string.Empty;
+            LabelDescBox.Text = string.Empty;
+            await LoadLabelsCoreAsync(target.Value.Owner, target.Value.Repo);
+            SetStatus($"已新建标签 {created.Name}（#{created.Color}）。", false, true);
+        });
+    }
+
+    private async void DeleteLabelButton_Click(object sender, RoutedEventArgs e)
+    {
+        var target = Target();
+        if (target is null) return;
+        if (LabelList.SelectedIndex < 0 || LabelList.SelectedIndex >= _labels.Count) { SetStatus("请先在列表中选择要删除的标签。", true); return; }
+        var name = _labels[LabelList.SelectedIndex].Name;
+        if (MessageBox.Show(Window.GetWindow(this), $"确定删除仓库标签「{name}」吗？所有 Issue/PR 上该标签也会被移除。", "删除标签", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
+        await GuardAsync(async () => { await _wb.DeleteLabelAsync(AccountId, target.Value.Owner, target.Value.Repo, name); await LoadLabelsCoreAsync(target.Value.Owner, target.Value.Repo); SetStatus($"已删除标签 {name}。", false, true); });
+    }
+
+    private async void RenameLabelButton_Click(object sender, RoutedEventArgs e)
+    {
+        var target = Target();
+        if (target is null) return;
+        if (LabelList.SelectedIndex < 0 || LabelList.SelectedIndex >= _labels.Count) { SetStatus("请先在列表中选择要重命名的标签。", true); return; }
+        var oldName = _labels[LabelList.SelectedIndex].Name;
+        var newName = string.IsNullOrWhiteSpace(LabelNameBox.Text) ? null : LabelNameBox.Text.Trim();
+        if (newName is null && string.IsNullOrWhiteSpace(LabelColorBox.Text) && string.IsNullOrWhiteSpace(LabelDescBox.Text)) { SetStatus("请在名称框填写新名称（或在颜色/说明框填写要更新的值）。", true); return; }
+        await GuardAsync(async () =>
+        {
+            var updated = await _wb.UpdateLabelAsync(AccountId, target.Value.Owner, target.Value.Repo, oldName, newName, string.IsNullOrWhiteSpace(LabelColorBox.Text) ? null : LabelColorBox.Text, string.IsNullOrWhiteSpace(LabelDescBox.Text) ? null : LabelDescBox.Text);
+            LabelNameBox.Text = string.Empty;
+            LabelColorBox.Text = string.Empty;
+            LabelDescBox.Text = string.Empty;
+            await LoadLabelsCoreAsync(target.Value.Owner, target.Value.Repo);
+            SetStatus($"已更新标签：{oldName} → {updated.Name}（#{updated.Color}）。", false, true);
+        });
+    }
+
+    private async void UpdateLabelButton_Click(object sender, RoutedEventArgs e)
+    {
+        var target = Target();
+        if (target is null) return;
+        if (LabelList.SelectedIndex < 0 || LabelList.SelectedIndex >= _labels.Count) { SetStatus("请先在列表中选择要更新的标签。", true); return; }
+        var name = _labels[LabelList.SelectedIndex].Name;
+        if (string.IsNullOrWhiteSpace(LabelColorBox.Text) && string.IsNullOrWhiteSpace(LabelDescBox.Text)) { SetStatus("请在颜色框或说明框填写要更新的内容。", true); return; }
+        await GuardAsync(async () =>
+        {
+            var updated = await _wb.UpdateLabelAsync(AccountId, target.Value.Owner, target.Value.Repo, name, null, string.IsNullOrWhiteSpace(LabelColorBox.Text) ? null : LabelColorBox.Text, string.IsNullOrWhiteSpace(LabelDescBox.Text) ? null : LabelDescBox.Text);
+            LabelColorBox.Text = string.Empty;
+            LabelDescBox.Text = string.Empty;
+            await LoadLabelsCoreAsync(target.Value.Owner, target.Value.Repo);
+            SetStatus($"已更新标签 {updated.Name} 的颜色/说明。", false, true);
+        });
+    }
 }

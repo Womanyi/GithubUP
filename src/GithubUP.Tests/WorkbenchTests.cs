@@ -52,7 +52,7 @@ internal static class WorkbenchTests
             return FakeHttpHandler.Json(HttpStatusCode.NotFound, "{\"message\":\"Not Found\"}");
         };
         using var http = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
-        var client = new GitHubClient(http, "https://api.github.com", "https://uploads.github.com", "GithubUP.Tests/0.7.0");
+        var client = new GitHubClient(http, "https://api.github.com", "https://uploads.github.com", "GithubUP.Tests/0.8.0");
         var token = "ghp_WorkbenchUnitToken1234567890abcdefgh";
 
         // Star / Fork
@@ -201,6 +201,13 @@ internal static class WorkbenchTests
         { var doc = await Op(new { action = "issue.update", owner = "tester", repo = "demo", issueNumber = 3, state = "closed", title = "已关闭", body = "新正文" }); Check.Equal("closed", doc.GetProperty("issue").GetProperty("state").GetString(), "issue.update 关闭并改标题正文"); }
         { var doc = await Op(new { action = "issue.comment", owner = "tester", repo = "demo", issueNumber = 3, body = "评论内容" }); Check.Equal("评论内容", doc.GetProperty("comment").GetProperty("body").GetString(), "issue.comment"); }
         { var doc = await Op(new { action = "issue.comments", owner = "tester", repo = "demo", issueNumber = 3 }); Check.Equal(1, doc.GetProperty("comments").GetArrayLength(), "issue.comments"); }
+        { var doc = await Op(new { action = "label.create", owner = "tester", repo = "demo", name = "bug", color = "ff0000", description = "缺陷" }); Check.Equal("bug", doc.GetProperty("label").GetProperty("name").GetString(), "label.create 新建仓库标签"); }
+        { var doc = await Op(new { action = "label.list", owner = "tester", repo = "demo" }); Check.Equal(1, doc.GetProperty("labels").GetArrayLength(), "label.list 列出仓库标签"); }
+        { var doc = await Op(new { action = "issue.add_labels", owner = "tester", repo = "demo", issueNumber = 3, labels = new[] { "bug" } }); Check.True(doc.GetProperty("names").EnumerateArray().Any(x => x.GetString() == "bug") && api.Issues.Single(i => i.Number == 3).Labels.Contains("bug"), "issue.add_labels 给 Issue 添加标签"); }
+        { var doc = await Op(new { action = "issue.labels", owner = "tester", repo = "demo", issueNumber = 3 }); Check.Equal(1, doc.GetProperty("labels").GetArrayLength(), "issue.labels 读取 Issue 标签"); }
+        { var doc = await Op(new { action = "issue.remove_label", owner = "tester", repo = "demo", issueNumber = 3, label = "bug" }); Check.Equal(0, doc.GetProperty("names").GetArrayLength(), "issue.remove_label 移除 Issue 标签"); }
+        { var doc = await Op(new { action = "label.update", owner = "tester", repo = "demo", name = "bug", title = "defect", color = "00ff00", description = "新说明" }); Check.True(doc.GetProperty("label").GetProperty("name").GetString() == "defect" && doc.GetProperty("label").GetProperty("color").GetString() == "00ff00", "label.update 修改标签名/颜色/说明"); }
+        { var doc = await Op(new { action = "label.delete", owner = "tester", repo = "demo", name = "defect", confirm = true }); Check.Equal("label:defect", doc.GetProperty("deleted").GetString(), "label.delete 删除标签"); }
 
         { var doc = await Op(new { action = "pull.create", owner = "tester", repo = "demo", title = "新 PR", head = "feature/y", @base = "main", body = "PR 正文", draft = true }); Check.Equal("feature/y", doc.GetProperty("pull").GetProperty("headRef").GetString(), "pull.create"); }
         { var doc = await Op(new { action = "pull.update", owner = "tester", repo = "demo", pullNumber = 4, state = "closed", title = "改标题", body = "改正文" }); Check.Equal("closed", doc.GetProperty("pull").GetProperty("state").GetString(), "pull.update"); }

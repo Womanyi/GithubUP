@@ -141,7 +141,7 @@ public sealed class GitHubWorkflowRun
 }
 
 /// <summary>GitHub 工作台所需的扩展 REST 能力：账号仓库、Star/Fork、Tag、提交历史/比较、Issue、PR、Actions。</summary>
-public interface IGitHubWorkbenchApi : IGitHubAdminApi
+public interface IGitHubWorkbenchApi : IGitHubAdminApi, IGitHubExtraApi
 {
     Task<bool> IsStarredAsync(string token, string owner, string repo, CancellationToken ct);
     Task SetStarredAsync(string token, string owner, string repo, bool starred, CancellationToken ct);
@@ -219,4 +219,34 @@ public sealed class GitHubWorkbenchService
     public Task<List<GitHubWorkflowRun>> ListWorkflowRunsAsync(string? accountId, string owner, string repo, int page = 1, CancellationToken ct = default) => RunAsync(accountId, (api, t) => api.ListWorkflowRunsAsync(t, owner, repo, page, ct));
     public Task RerunWorkflowRunAsync(string? accountId, string owner, string repo, long runId, CancellationToken ct = default) => RunAsync(accountId, async (api, t) => { await api.RerunWorkflowRunAsync(t, owner, repo, runId, ct).ConfigureAwait(false); return true; });
     public Task CancelWorkflowRunAsync(string? accountId, string owner, string repo, long runId, CancellationToken ct = default) => RunAsync(accountId, async (api, t) => { await api.CancelWorkflowRunAsync(t, owner, repo, runId, ct).ConfigureAwait(false); return true; });
+    public Task<List<GitHubLabel>> ListLabelsAsync(string? a, string o, string r, CancellationToken ct = default) => RunAsync(a, (api, t) => api.ListLabelsAsync(t, o, r, ct));
+    public Task<GitHubLabel> CreateLabelAsync(string? a, string o, string r, string name, string color, string? desc, CancellationToken ct = default) => RunAsync(a, (api, t) => api.CreateLabelAsync(t, o, r, name, color, desc, ct));
+    public Task<GitHubLabel> UpdateLabelAsync(string? a, string o, string r, string name, string? newName, string? color, string? desc, CancellationToken ct = default) => RunAsync(a, (api, t) => api.UpdateLabelAsync(t, o, r, name, newName, color, desc, ct));
+    public Task DeleteLabelAsync(string? a, string o, string r, string name, CancellationToken ct = default) => RunAsync(a, async (api, t) => { await api.DeleteLabelAsync(t, o, r, name, ct).ConfigureAwait(false); return true; });
+    public Task<List<GitHubLabel>> ListIssueLabelsAsync(string? a, string o, string r, int n, CancellationToken ct = default) => RunAsync(a, (api, t) => api.ListIssueLabelsAsync(t, o, r, n, ct));
+    public Task<List<GitHubLabel>> AddIssueLabelsAsync(string? a, string o, string r, int n, IReadOnlyList<string> labels, CancellationToken ct = default) => RunAsync(a, (api, t) => api.AddIssueLabelsAsync(t, o, r, n, labels, ct));
+    public Task<List<GitHubLabel>> RemoveIssueLabelAsync(string? a, string o, string r, int n, string name, CancellationToken ct = default) => RunAsync(a, (api, t) => api.RemoveIssueLabelAsync(t, o, r, n, name, ct));
+    public Task<List<GitHubMilestone>> ListMilestonesAsync(string? a, string o, string r, string state = "open", CancellationToken ct = default) => RunAsync(a, (api, t) => api.ListMilestonesAsync(t, o, r, state, ct));
+    public Task<GitHubMilestone> CreateMilestoneAsync(string? a, string o, string r, string title, string? desc, string? dueOn, CancellationToken ct = default) => RunAsync(a, (api, t) => api.CreateMilestoneAsync(t, o, r, title, desc, dueOn, ct));
+    public Task<GitHubMilestone> UpdateMilestoneAsync(string? a, string o, string r, int n, string? title, string? state, string? desc, CancellationToken ct = default) => RunAsync(a, (api, t) => api.UpdateMilestoneAsync(t, o, r, n, title, state, desc, ct));
+    public Task DeleteMilestoneAsync(string? a, string o, string r, int n, CancellationToken ct = default) => RunAsync(a, async (api, t) => { await api.DeleteMilestoneAsync(t, o, r, n, ct).ConfigureAwait(false); return true; });
+    public Task<List<GitHubHook>> ListHooksAsync(string? a, string o, string r, CancellationToken ct = default) => RunAsync(a, (api, t) => api.ListHooksAsync(t, o, r, ct));
+    public Task<GitHubHook> CreateHookAsync(string? a, string o, string r, string url, IReadOnlyList<string> events, string? contentType, string? secret, bool active, CancellationToken ct = default) => RunAsync(a, (api, t) => api.CreateHookAsync(t, o, r, url, events, contentType, secret, active, ct));
+    public Task<GitHubHook> UpdateHookAsync(string? a, string o, string r, long id, string? url, IReadOnlyList<string>? events, string? contentType, string? secret, bool? active, CancellationToken ct = default) => RunAsync(a, (api, t) => api.UpdateHookAsync(t, o, r, id, url, events, contentType, secret, active, ct));
+    public Task DeleteHookAsync(string? a, string o, string r, long id, CancellationToken ct = default) => RunAsync(a, async (api, t) => { await api.DeleteHookAsync(t, o, r, id, ct).ConfigureAwait(false); return true; });
+    public Task<List<GitHubCollaborator>> ListCollaboratorsAsync(string? a, string o, string r, CancellationToken ct = default) => RunAsync(a, (api, t) => api.ListCollaboratorsAsync(t, o, r, ct));
+    public Task AddCollaboratorAsync(string? a, string o, string r, string user, string permission, CancellationToken ct = default) => RunAsync(a, async (api, t) => { await api.AddCollaboratorAsync(t, o, r, user, permission, ct).ConfigureAwait(false); return true; });
+    public Task RemoveCollaboratorAsync(string? a, string o, string r, string user, CancellationToken ct = default) => RunAsync(a, async (api, t) => { await api.RemoveCollaboratorAsync(t, o, r, user, ct).ConfigureAwait(false); return true; });
+    public Task<List<string>> GetTopicsAsync(string? a, string o, string r, CancellationToken ct = default) => RunAsync(a, (api, t) => api.GetTopicsAsync(t, o, r, ct));
+    public Task<List<string>> SetTopicsAsync(string? a, string o, string r, IReadOnlyList<string> topics, CancellationToken ct = default) => RunAsync(a, (api, t) => api.SetTopicsAsync(t, o, r, topics, ct));
+    public Task<GitHubPagesInfo?> GetPagesAsync(string? a, string o, string r, CancellationToken ct = default) => RunAsync(a, (api, t) => api.GetPagesAsync(t, o, r, ct));
+    public Task<GitHubPagesBuild> RequestPagesBuildAsync(string? a, string o, string r, CancellationToken ct = default) => RunAsync(a, (api, t) => api.RequestPagesBuildAsync(t, o, r, ct));
+    public Task EnablePagesAsync(string? a, string o, string r, string branch, string path, CancellationToken ct = default) => RunAsync(a, async (api, t) => { await api.EnablePagesAsync(t, o, r, branch, path, ct).ConfigureAwait(false); return true; });
+    public Task DisablePagesAsync(string? a, string o, string r, CancellationToken ct = default) => RunAsync(a, async (api, t) => { await api.DisablePagesAsync(t, o, r, ct).ConfigureAwait(false); return true; });
+    public Task<List<GitHubOrganization>> ListOrganizationsAsync(string? a, CancellationToken ct = default) => RunAsync(a, (api, t) => api.ListOrganizationsAsync(t, ct));
+    public Task<List<GitHubTeam>> ListOrgTeamsAsync(string? a, string org, CancellationToken ct = default) => RunAsync(a, (api, t) => api.ListOrgTeamsAsync(t, org, ct));
+    public Task<List<GitHubUserSummary>> ListTeamMembersAsync(string? a, string org, string slug, CancellationToken ct = default) => RunAsync(a, (api, t) => api.ListTeamMembersAsync(t, org, slug, ct));
+    public Task<List<GitHubRepo>> ListTeamReposAsync(string? a, string org, string slug, CancellationToken ct = default) => RunAsync(a, (api, t) => api.ListTeamReposAsync(t, org, slug, ct));
+    public Task<GitHubTeam> CreateTeamAsync(string? a, string org, string name, string? desc, string privacy, CancellationToken ct = default) => RunAsync(a, (api, t) => api.CreateTeamAsync(t, org, name, desc, privacy, ct));
+    public Task DeleteTeamAsync(string? a, string org, string slug, CancellationToken ct = default) => RunAsync(a, async (api, t) => { await api.DeleteTeamAsync(t, org, slug, ct).ConfigureAwait(false); return true; });
 }

@@ -15,6 +15,7 @@
 | 发布附件 | 文件按原名、文件夹内每个文件按原格式原字节作为独立 Release 附件（文件夹不压缩、不打 zip；名称用 `__` 表示层级，如 `发布包__bin__app.exe`）。**只有单个文件本身超过 2GB 时，才用内置 7-Zip 把这个文件打成每卷上限 2000 MiB 的仅存储（`-mx=0`）7z 分卷 `<原文件名>.7z.001`、`.002`… 再上传**；文件夹合计超过 2GB 但每个单文件未超限时全部原样上传，不分卷。同名冲突时整组分卷一起改名或覆盖；普通同名附件询问覆盖或自动改名。 |
 | 访问与编辑仓库 | 在「仓库」页访问指定仓库：切换分支、浏览目录与文件、新建/编辑/删除 UTF-8 文本文件（图形式界面、每次提交带说明、SHA 冲突保护）；**在当前目录直接上传本地文件或文件夹（保留文件夹名与结构、空目录生成 `.gitkeep`，多个文件合成一个提交；文件夹不压缩，普通文件流式上传 blob，超过 100 MiB 走 Git LFS 最高 2GB；仅单个文件超过 2GB 时才只对这个文件生成仅存储 7z 分卷并经 LFS 提交）**；**「下载文件」另存当前文件到自选本地路径，「下载文件夹」把当前目录递归保存为本地真实文件夹（保留全部子目录，不压缩打包；Git LFS 指针自动还原为原始对象）**；可修改仓库描述/主页/可见性/归档，输入完整仓库名并确认后可永久删除仓库。 |
 | GitHub 工作台 | 左侧「GitHub 工作台」：账号仓库快速选择；读取概览；分支与 Tag 列出/创建/删除；提交历史/详情/Patch 与 base…head 比较；Issues 列表/新建/编辑/关闭/评论；Pull Requests 列表/新建/关闭/合并（merge/squash/rebase）/文件变更；Actions 运行列表/重新运行/取消；并通过 API 支持 Star/Unstar/Fork。 | 在「Releases」页列出、新建、修改（tag/标题/正文/草稿/预发布）、删除 Release（保留 git tag）与删除单个附件；「上传附件到此 Release →」带入发布附件模式上传文件/文件夹。 |
+| 标签与扩展管理 | 「GitHub 工作台 → 标签管理」可列出/新建/更新/重命名/删除仓库 Labels；在 Issues 页选中 Issue 或 PR 可添加/移除标签（逗号分隔多个已有标签）。插件与回环同步支持 label.*、issue.labels/add_labels/remove_label，以及 Milestone、Webhook、协作者、Topics、GitHub Pages、组织与 Teams 管理。 |
 | 中文文件名转全拼 | 上传到远端的文件/文件夹名称逐段把中文汉字转为小写无声调全拼（如 `发布说明.txt` → `fabushuoming.txt`、`发布包/文档/说明.md` → `fabubao/wendang/shuoming.md`）；纯 ASCII 大小写、空格、符号与扩展名保持原样，本地源文件与仓库同步路径不变。转换后若同音/与英文名/文件与目录撞名，计划阶段直接列出冲突并拒绝。Release 附件超过 2GB 时按全拼附件名分卷，解压还原原始中文文件名。 |
 | 快速选择仓库 | 在上传、仓库、Releases 页面点击「获取仓库列表」读取当前账号可访问的仓库（含私人、内部、组织、派生、归档）；类型下拉可按全部/公开/私人/内部/我创建的/组织仓库/派生/已归档筛选，选中即填入所有者、仓库名，上传页快速模式还会填入默认分支。获取失败会提示原因，仍可手动填写。 |
 
@@ -64,12 +65,12 @@ $env:GITHUBUP_PUBLISH_TOKEN = 'github_pat_...'   # 或经典 ghp_...
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\publish-github.ps1
 ```
 
-脚本会确保私人仓库 `GithubUP` 存在、把源码提交并推送到默认分支，创建/复用 `v0.7.0` Release，并上传两个 fdd 附件；也可在软件里添加令牌后直接用「上传 / 发布附件」完成。
+脚本会确保私人仓库 `GithubUP` 存在、把源码提交并推送到默认分支，创建/复用 `v0.8.0` Release，并上传两个 fdd 附件；也可在软件里添加令牌后直接用「上传 / 发布附件」完成。
 
 产物（只输出框架依赖版，不产出自包含 .NET 运行时版本）：
 
-- `pack/GithubUP-0.7.0-win-x64-fdd-setup.exe`（Inno Setup，当前用户安装，无需管理员，安装过程不联网）
-- `pack/GithubUP-0.7.0-win-x64-fdd-portable.7z`（解压即用，不写注册表，不自动启用扩展）
+- `pack/GithubUP-0.8.0-win-x64-fdd-setup.exe`（Inno Setup，当前用户安装，无需管理员，安装过程不联网）
+- `pack/GithubUP-0.8.0-win-x64-fdd-portable.7z`（解压即用，不写注册表，不自动启用扩展）
 
 两个包都是**框架依赖版**：不包含 .NET 运行时，目标电脑需已安装 .NET 8 Desktop Runtime（x64）；包内包含程序本体 + `TinyPinyin.dll`（MIT，中文文件名转全拼）+ 内置完整 PortableGit（`git\`）+ 7-Zip 命令行（`tools\7z\7z.exe`、`7z.dll`、`License.txt`，用于单个超大文件的仅存储分卷）+ 扩展文件夹（`extensions\Dsh-GitHub-UP\`）+ `docs\`。开发机使用本机已有的 .NET 8 SDK 编译、测试与发布，不需要联网下载运行库。
 
@@ -77,7 +78,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\publish-github.ps1
 
 ## 扩展 Dsh-GitHub-UP
 
-- 包名 `@local/dsh-github-up`，版本 0.7.0，插件行 id `dsh-github-up`，显示名 `Dsh-GitHub-UP`，`engines.dsh: ^0.4.0-rc.1`。
+- 包名 `@local/dsh-github-up`，版本 0.8.0，插件行 id `dsh-github-up`，显示名 `Dsh-GitHub-UP`，`engines.dsh: ^0.4.0-rc.1`。
 - 注册工具 `github_up`（调用即执行，不再二次确认），用 `action` 选择操作，默认/省略 `action=upload`：
   - `upload`（省略 action）：`mode=quick/sync/release` + `paths`、`owner`、`repo`、`branch`/`tag`、`message`、`visibility`（省略或 public 即公开，只有显式 private 才是私人）。文件夹一律不压缩、不打包，保留原格式；只有单个文件超过 2GB 才自动转为每卷 2000 MiB 的仅存储 7z 分卷上传。`quick/sync` 超过 100 MiB（至 2GB）的文件在应用设置开启 LFS 时自动使用 Git LFS；`release` 文件夹内每个文件作为独立附件（名称用 `__` 表示层级）。
   - 仓库：`repo.get`（仓库信息+分支+文件树）、`repo.update`（description/homepage/visibility/archived）、`repo.delete`（必须 `confirm=true`）、`repo.upload`（`paths` 本地文件/文件夹一次提交上传到 `branch` 的 `path` 目标目录，可选 `message`；文件夹保留自身名字与结构、不压缩、空目录生成 `.gitkeep`；超过 100 MiB 至 2GB 自动走 Git LFS 上传对象并提交指针与 `.gitattributes`，需 LFS 额度；仅单个文件超过 2GB 时只把这个文件转为仅存储 7z 分卷经 LFS 提交，其余文件原样）。

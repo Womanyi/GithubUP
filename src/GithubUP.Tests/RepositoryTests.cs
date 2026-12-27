@@ -200,7 +200,7 @@ internal static class RepositoryTests
             return FakeHttpHandler.Json(HttpStatusCode.NotFound, "{\"message\":\"Not Found\"}");
         };
         using var http = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
-        var client = new GitHubClient(http, "https://api.github.com", "https://uploads.github.com", "GithubUP.Tests/0.7.0");
+        var client = new GitHubClient(http, "https://api.github.com", "https://uploads.github.com", "GithubUP.Tests/0.8.0");
         var list = await client.ListRepositoriesAsync("tok", CancellationToken.None);
         Check.Equal(3, list.Count, "HTTP 列表返回 3 个仓库");
         Check.True(list[0].FullName == "tester/pub" && !list[0].Private && list[0].Visibility == "public", "公开仓库");
@@ -617,7 +617,7 @@ internal static class RepositoryTests
     {
         var handler = new FakeHttpHandler();
         using var http = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
-        var client = new GitHubClient(http, "https://api.github.com", "https://uploads.github.com", "GithubUP.Tests/0.7.0");
+        var client = new GitHubClient(http, "https://api.github.com", "https://uploads.github.com", "GithubUP.Tests/0.8.0");
         using var cts = new CancellationTokenSource();
         var token = cts.Token;
 

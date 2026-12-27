@@ -441,7 +441,7 @@ internal static class UnitTests
         var handler = new FakeHttpHandler();
         handler.Responder = (_, _) => FakeHttpHandler.Json(HttpStatusCode.Created, "{\"sha\":\"bigblobsha\"}");
         using var http = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
-        var client = new GitHubClient(http, "https://api.github.com", "https://uploads.github.com", "GithubUP.Tests/0.7.0");
+        var client = new GitHubClient(http, "https://api.github.com", "https://uploads.github.com", "GithubUP.Tests/0.8.0");
         var progress = new List<long>();
         var sha = await client.CreateBlobFromFileAsync("t", "tester", "demo", file, p => progress.Add(p), CancellationToken.None);
         Check.Equal("bigblobsha", sha, "流式上传返回 blob SHA");
@@ -642,7 +642,7 @@ internal static class UnitTests
             return FakeHttpHandler.Json(HttpStatusCode.NotFound, "{\"message\":\"Not Found\"}");
         };
         using var http = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
-        var client = new GitHubClient(http, "https://api.github.com", "https://uploads.github.com", "GithubUP.Tests/0.7.0", "https://github.com");
+        var client = new GitHubClient(http, "https://api.github.com", "https://uploads.github.com", "GithubUP.Tests/0.8.0", "https://github.com");
         var token = "ghp_LfsUnitToken1234567890abcdefghij";
         var batch = await client.LfsBatchUploadAsync(token, "tester", "demo", new[] { new LfsObjectSpec { Oid = "abc123", Size = 11 }, new LfsObjectSpec { Oid = "def456", Size = 22 } }, CancellationToken.None);
         Check.Equal("basic", batch.Transfer, "解析 transfer");
@@ -775,7 +775,7 @@ internal static class UnitTests
             return FakeHttpHandler.Json(HttpStatusCode.NotFound, "{\"message\":\"Not Found\"}");
         };
         using var http = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
-        var client = new GitHubClient(http, "https://api.github.com", "https://uploads.github.com", "GithubUP.Tests/0.7.0", "https://github.com");
+        var client = new GitHubClient(http, "https://api.github.com", "https://uploads.github.com", "GithubUP.Tests/0.8.0", "https://github.com");
 
         using var blobOut = new MemoryStream();
         var blobProgress = new List<long>();

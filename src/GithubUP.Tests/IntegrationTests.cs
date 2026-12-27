@@ -996,7 +996,7 @@ internal static class IntegrationTests
                 ExePath = Path.Combine(root, "GithubUP.exe"),
                 Port = 47999,
                 Secret = secret,
-                ExtensionVersion = "0.7.0",
+                ExtensionVersion = "0.8.0",
             });
             var status = mgr.GetStatus();
             Check.True(status.DshFound, "找到模拟的 DSH");
