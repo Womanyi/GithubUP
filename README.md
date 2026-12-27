@@ -71,6 +71,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\publish-github.ps1
 
 - `pack/GithubUP-0.8.0-win-x64-fdd-setup.exe`（Inno Setup，当前用户安装，无需管理员，安装过程不联网）
 - `pack/GithubUP-0.8.0-win-x64-fdd-portable.7z`（解压即用，不写注册表，不自动启用扩展）
+- `pack/Dsh-GitHub-UP-0.8.0-standalone-plugin.zip`（**单插件版本**：解压得到 Dsh-GitHub-UP 扩展目录，内置 `app\\` 完整 GithubUP 程序、PortableGit（含 git-lfs）、7-Zip 与 TinyPinyin；目标电脑仍需 .NET 8 Desktop Runtime x64；可用 `scripts\\package-standalone-plugin.ps1` 重新生成）
 
 两个包都是**框架依赖版**：不包含 .NET 运行时，目标电脑需已安装 .NET 8 Desktop Runtime（x64）；包内包含程序本体 + `TinyPinyin.dll`（MIT，中文文件名转全拼）+ 内置完整 PortableGit（`git\`）+ 7-Zip 命令行（`tools\7z\7z.exe`、`7z.dll`、`License.txt`，用于单个超大文件的仅存储分卷）+ 扩展文件夹（`extensions\Dsh-GitHub-UP\`）+ `docs\`。开发机使用本机已有的 .NET 8 SDK 编译、测试与发布，不需要联网下载运行库。
 

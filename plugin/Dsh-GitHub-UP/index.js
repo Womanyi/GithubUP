@@ -13,9 +13,11 @@
  */
 
 import { spawn } from 'node:child_process'
+import { existsSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 export const name = 'dsh-github-up'
 export const inject = ['tools']
@@ -192,11 +194,44 @@ const OUTPUT_SCHEMA = {
   },
 }
 
-function configPath() {
-  const dataDir = process.env.GITHUBUP_DATA_DIR && process.env.GITHUBUP_DATA_DIR.trim() !== ''
+function dataDirPath() {
+  return process.env.GITHUBUP_DATA_DIR && process.env.GITHUBUP_DATA_DIR.trim() !== ''
     ? process.env.GITHUBUP_DATA_DIR.trim()
     : join(process.env.APPDATA && process.env.APPDATA.trim() !== '' ? process.env.APPDATA : join(homedir(), 'AppData', 'Roaming'), 'GithubUP')
-  return join(dataDir, 'extension.json')
+}
+
+function configPath() {
+  return join(dataDirPath(), 'extension.json')
+}
+
+/** 单插件版本：插件目录自带 app/GithubUP.exe、app/git（PortableGit）、app/tools/7z 等。 */
+function bundledApp() {
+  try {
+    const pluginDir = dirname(fileURLToPath(import.meta.url))
+    const exePath = join(pluginDir, 'app', 'GithubUP.exe')
+    if (!existsSync(exePath)) return null
+    const gitExe = join(pluginDir, 'app', 'git', 'cmd', 'git.exe')
+    return { exePath, gitPath: existsSync(gitExe) ? gitExe : null, dataDir: dataDirPath(), standalone: true }
+  } catch {
+    return null
+  }
+}
+
+async function readStandaloneSecret(dataDir) {
+  try {
+    const secret = (await readFile(join(dataDir, 'link.secret'), 'utf8')).trim()
+    return secret.length >= 16 ? secret : ''
+  } catch {
+    return ''
+  }
+}
+
+async function readServerPort(dataDir, fallback) {
+  try {
+    const state = JSON.parse(await readFile(join(dataDir, 'server.json'), 'utf8'))
+    if (Number.isInteger(state.port) && state.port > 0 && state.port <= 65535) return state.port
+  } catch {}
+  return fallback
 }
 
 async function readConfig() {
@@ -259,10 +294,10 @@ async function health(base, timeoutMs = 1500) {
   }
 }
 
-function launchApp(exePath) {
+function launchApp(exePath, envExtra = {}) {
   return new Promise((resolve) => {
     try {
-      const child = spawn(exePath, [], { detached: true, stdio: 'ignore', windowsHide: false })
+      const child = spawn(exePath, [], { detached: true, stdio: 'ignore', windowsHide: false, env: { ...process.env, ...envExtra } })
       child.once('error', (error) => resolve({ ok: false, error: String(error.message || error) }))
       child.once('spawn', () => { child.unref(); resolve({ ok: true }) })
     } catch (error) {
@@ -273,12 +308,22 @@ function launchApp(exePath) {
 
 async function ensureRunning(config, base) {
   if (await health(base)) return { ok: true }
-  const launched = await launchApp(config.exePath)
+  const envExtra = {}
+  if (config.gitPath) envExtra.GITHUBUP_GIT_PATH = config.gitPath
+  const launched = await launchApp(config.exePath, envExtra)
   if (!launched.ok) return { ok: false, error: `无法启动本机 GithubUP（${config.exePath}）：${launched.error}` }
   const deadline = Date.now() + 30000
   while (Date.now() < deadline) {
     await sleep(400)
     if (await health(base)) return { ok: true }
+    if (config.standalone) {
+      const port = await readServerPort(config.dataDir, config.port)
+      if (port !== config.port) {
+        config.port = port
+        base = `http://127.0.0.1:${port}`
+      }
+      if (await health(base)) return { ok: true }
+    }
   }
   return { ok: false, error: '已尝试启动本机 GithubUP，但 30 秒内没有等到它开始监听。请手动打开 GithubUP 检查端口，或在「连接」页重新启用扩展。' }
 }
@@ -431,14 +476,25 @@ async function execute(args, exec) {
   if (invalid) return fail('invalid_args', invalid)
   const action = typeof args.action === 'string' && args.action.trim() !== '' ? args.action.trim().toLowerCase() : 'upload'
 
-  const config = await readConfig()
+  let config = await readConfig()
   if (!config) {
-    return fail('not_configured', 'Dsh-GitHub-UP 尚未配对。请打开 GithubUP，在「连接」页点击「启用扩展」后再试。')
+    const bundled = bundledApp()
+    if (!bundled) {
+      return fail('not_configured', 'Dsh-GitHub-UP 尚未配对。请打开 GithubUP，在「连接」页点击「启用扩展」后再试（或使用自带 Git 与程序的单插件版本）。')
+    }
+    const lastPort = await readServerPort(bundled.dataDir, 47631)
+    config = { exePath: bundled.exePath, port: lastPort, secret: '', gitPath: bundled.gitPath, dataDir: bundled.dataDir, standalone: true }
   }
 
-  const base = `http://127.0.0.1:${config.port}`
+  let base = `http://127.0.0.1:${config.port}`
   const running = await ensureRunning(config, base)
   if (!running.ok) return fail('app_not_running', running.error)
+  base = `http://127.0.0.1:${config.port}`
+  if (!config.secret || config.secret.length < 16) {
+    const secret = await readStandaloneSecret(config.dataDir || dataDirPath())
+    if (!secret) return fail('not_configured', '单插件自带的 GithubUP 尚未完成初始化，暂时读不到本机配对口令。请查看已打开的 GithubUP 窗口并重试。')
+    config.secret = secret
+  }
 
   const headers = { 'X-GithubUP-Secret': config.secret, 'Content-Type': 'application/json' }
   if (action !== 'upload') return executeOperation(args, action, base, headers, exec)

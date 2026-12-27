@@ -4,6 +4,10 @@
 
 ## 0.8.0 — 2026-12-27
 
+### 单插件版本（同日补充）
+- 新增 scripts\package-standalone-plugin.ps1，生成 pack\Dsh-GitHub-UP-0.8.0-standalone-plugin.zip（约 181.7 MB）：插件根目录自带 pp\，内含完整 GithubUP 框架依赖版程序、**PortableGit（git 2.56.1 + git-lfs 3.8.1）**、7-Zip 命令行、TinyPinyin 与文档；无需另外安装 GithubUP 或 Git，只需目标电脑有 .NET 8 Desktop Runtime（x64）。
+- 插件 index.js 支持单插件 fallback：没有 %AppData%\GithubUP\extension.json 时自动使用同目录 pp\GithubUP.exe 启动，并通过环境变量把随包 pp\git\cmd\git.exe 设为 GithubUP 使用的 Git；从本机数据目录 link.secret 读取配对口令，从 server.json 读取端口（首次默认 47631）。已用本地 mock 回环验证无需 extension.json 即可执行任务。普通安装版仍优先使用已有配对配置。
+
 ### 新增：标签与 GitHub 扩展管理
 - **标签（Labels）功能**：
   - 仓库标签管理：列出、新建（名称/颜色/说明）、更新（重命名/颜色/说明）、删除仓库标签。
