@@ -2,6 +2,27 @@
 
 本项目每次发布都记录在这里。安装包内的 docs 文件夹带一份副本。
 
+## 0.7.0 — 2026-12-27
+
+### 新增：GitHub 全功能工作台 + 插件全功能同步
+- **新增「GitHub 工作台」页面**（左侧导航）：
+  - 账号 + 仓库选择（复用 `RepositoryPicker`）/手动输入；「读取概览」一次加载分支、Tag 与最近提交；可直接在浏览器打开仓库。
+  - **分支与 Tag**：列出分支与 Tag；创建分支（可选来源分支/SHA）、删除分支；创建轻量 Tag（可选来源分支/Tag/SHA，留空用默认分支）、删除 Tag（均需确认）。
+  - **提交与比较**：按分支/Tag/SHA 与可选路径过滤查看最近提交；查看单个提交的作者、时间、完整说明、文件变更与 Patch；比较任意 base…head，显示 ahead/behind、提交列表、文件变更与 Patch。
+  - **Issues**：按 open/closed/all 筛选（自动排除混入的 PR）；新建 Issue、修改标题/正文/状态（关闭/重新打开）、查看详情与评论、发表评论。
+  - **Pull Requests**：按状态筛选；新建 PR（标题/来源分支/目标分支/正文）；关闭/重新打开；查看文件变更与 Patch；选择 merge/squash/rebase 合并 PR（合并前确认），结果原样显示。
+  - **Actions**：列出最近工作流运行记录（状态/结论/分支/事件/时间）；重新运行或取消选中的运行（取消前确认）。
+  - **仓库快捷操作**：后续通过插件/工作台 API 支持 Star / Unstar / 查询 Star 状态 / Fork。
+- **GitHub 核心 API 扩展**（`GitHubClient.Workbench.cs` / `GitHubWorkbenchService`）：账号仓库列表 `/user/repos`、Star/Fork、Tag 列表/创建/删除、提交列表/详情/比较、Issue 列表/新建/更新/评论、PR 列表/新建/更新/合并/文件、Actions 运行列表/重跑/取消，全部处理分页与 GitHub 错误映射。
+- **插件 `github_up` 全功能同步**（0.7.0）新增 action：
+  - `repo.list`（无需 owner/repo，支持 `repoType=all/public/private/internal/mine/org/fork/archived` 与 `filter`）、`repo.star/unstar/starred/fork`；
+  - `repo.download`（按仓库原目录直接下载为本机真实文件夹，不压缩；Git LFS 自动还原）、`file.download`（原样另存本机文件，LFS 还原）；
+  - `branch.list`、`tag.list/create/delete`、`commit.list/get/compare`；
+  - `issue.list/create/update/comment/comments`、`pull.list/create/update/merge/files`、`action.list/rerun/cancel`。
+  - 新参数 `destination、repoType、filter、title、state、issueNumber、pullNumber、head、base、mergeMethod、commitTitle、commitMessage、runId` 等；`repo.list` 不要求 owner/repo；删除 Tag 需 `confirm=true`；下载类操作超时放宽到 2 小时。回环 `/v1/ops` 同步实现以上全部操作（`repo.list` 无 owner/repo 也可调用）。
+- **测试**：自动化测试扩充为 **52 项**并全部通过：新增工作台 HTTP 客户端测试（Star/Fork、Tag 创建删除、提交历史/详情/比较、Issue、PR、Actions 的请求路径、请求体与响应解析）与回环 `/v1/ops` 全功能测试（仓库列表类型筛选、Star/Fork、分支/Tag、提交、Issue、PR、Actions、文件/文件夹下载到真实目录）。测试仍只用临时目录、Fake API、模拟 HTTP 与本地回环，**不触碰已安装的应用、DSH 插件或真实账号**。
+- 发布包更新为 0.7.0，仍为框架依赖版（需 .NET 8 Desktop Runtime x64；内置 PortableGit、7-Zip 命令行与 TinyPinyin.dll）。中文文件名转全拼、单个超大文件自动分卷、Release already_exists 自动恢复、仓库快速选择等 0.6.0 能力全部保留。
+
 ## 0.6.0 — 2026-12-27
 
 ### 新增

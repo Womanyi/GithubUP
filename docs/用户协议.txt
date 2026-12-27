@@ -1,5 +1,5 @@
 GithubUP 用户协议
-版本：1.1（随 GithubUP 0.6.0 发布）
+版本：1.1（随 GithubUP 0.7.0 发布）
 生效日期：2026-12-27
 
 开发者：ManYi（LuLu）

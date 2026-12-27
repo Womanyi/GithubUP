@@ -2,6 +2,14 @@
 
 本项目每次发布都记录在这里。安装包内的 docs 文件夹带一份副本。
 
+## 0.7.0 — 2026-12-27
+
+### 新增
+- **GitHub 工作台页面**：账号/仓库快速选择；分支与 Tag 的列出、创建、删除；提交历史（可按分支/路径）、提交详情与文件 Patch、base…head 比较；Issues 列表/新建/修改/关闭/重新打开/评论；Pull Requests 列表/新建/关闭/重新打开/合并（merge/squash/rebase）/文件变更；Actions 运行列表/重新运行/取消。覆盖 GitHub 上从仓库、分支、Tag、提交、Issue、PR 到 Actions 的主要日常工作流。
+- **GitHub 核心 API 扩展**：Star/Unstar/状态、Fork、Tag、提交历史/详情/比较、Issue、PR、Actions 运行管理与仓库列表分页接口。
+- **DSH 插件 `github_up` 0.7.0 全功能同步**：新增 `repo.list`（支持类型筛选 public/private/internal/mine/org/fork/archived 与关键字过滤，无需 owner/repo）、`repo.star/unstar/starred/fork`、`repo.download`（直接下载为真实文件夹，不压缩）、`file.download`、`branch.list`、`tag.list/create/delete`、`commit.list/get/compare`、`issue.list/create/update/comment/comments`、`pull.list/create/update/merge/files`、`action.list/rerun/cancel`；回环 `/v1/ops` 同步支持全部操作；删除 Tag 等删除类需 `confirm=true`；下载操作超时放宽到 2 小时。
+- 自动化测试 **52 项**全部通过：新增工作台 HTTP 请求/解析与回环全功能测试；测试只用临时目录、Fake API、模拟 HTTP 与本地回环，不触碰已安装应用、插件或真实账号。发布包 0.7.0 仍为框架依赖版。
+
 ## 0.6.0 — 2026-12-27
 
 ### 新增与修复

@@ -25,8 +25,9 @@ const DESCRIPTION = [
   '一、上传（省略 action 或 action=upload）：mode=quick 提交到指定分支，仓库不存在时创建（省略 visibility 或 public 为公开，显式 private 才是私人）；mode=sync 在本地已有 Git 仓库里提交并 push（分歧时停止，绝不强推）；mode=release 把文件作为 Release 附件上传——文件夹不压缩、不打包，里面的每个文件各自作为独立附件保留原格式上传，附件名用 __ 表示目录层级（如 发布包__bin__app.exe）；只有单个文件超过 2GB 时才自动用内置 7-Zip 打成每卷上限 2000MB（2000 MiB）的仅存储（-mx=0）7z 分卷 原附件名.7z.001、.002… 再逐个上传，同名冲突时整组一起改名或覆盖，tag 没有 Release 时自动创建。paths 必须是本机绝对路径，文件/文件夹/混合均可，sync 只接受一个 Git 仓库目录。quick/sync 遇到超过 100 MiB（至 2GB）的文件会在 GithubUP 设置允许时自动使用 Git LFS（占用账号 LFS 额度）；repo.upload 同样支持 Git LFS。文件夹上传到 Git 时始终保留原目录结构与原文件，不压缩、不打包。',
   '二、访问与编辑仓库（action 指定，调用即生效）：repo.get 访问仓库并返回仓库信息、分支列表与文件树；repo.update 修改 description/homepage/visibility(public|private)/archived；repo.delete 删除整个仓库（必须 confirm=true，不可恢复）；repo.upload 把本机文件/文件夹（paths）一次提交上传到指定分支的目标目录 path（空为根目录；文件夹保留自己的名字，空目录生成 .gitkeep，整次上传只有一个提交；超过 100 MiB 的文件 ≤2GB 时自动走 Git LFS 上传对象并提交指针文件与 .gitattributes，需账号 LFS 额度；覆盖同名远程文件前请先用 repo.get 核对）；file.read 读取文件；file.write 新建或更新 UTF-8 文本文件（新建省略 sha，更新必须传当前 sha；content 为完整新内容；可用 branch 指定分支，默认仓库默认分支）；file.delete 删除文件（需要 path、sha、branch 可选）；branch.create 从 from 分支（默认默认分支）创建 branch；branch.delete 删除非默认分支。',
   '三、Release 管理：release.list 列出 Releases 与附件；release.create 新建（tag、name、body、draft、prerelease）；release.update 修改（releaseId 必填，可改 tag/name/body/draft/prerelease）；release.delete 删除 Release（releaseId 且 confirm=true；不会删除 git tag）；release.delete_asset 删除单个附件（assetId 且 confirm=true）；上传附件用 mode=release。',
+  '四、GitHub 全功能扩展（action 指定）：repo.list 获取账号仓库列表（repoType=all/public/private/internal/mine/org/fork/archived，filter 可按名称/描述过滤）；repo.star/unstar/starred/fork 管理 Star 与 Fork；repo.download 把仓库当前分支的某个目录下载为本机真实文件夹（不压缩，需 destination 本机目标文件夹；Git LFS 自动还原）；file.download 把仓库文件另存到本机（需 path 与 destination 本机完整文件路径；Git LFS 自动还原）；branch.list 列出分支；tag.list/create/delete 管理 Tag（tag.create 用 tag，from 可选分支/Tag/SHA/留空默认分支；tag.delete 需 confirm=true）；commit.list 列出提交（branch 可选起始引用、path 可选路径过滤）；commit.get 查看提交与文件变更（sha）；commit.compare 比较 base 与 head；issue.list/create/update/comment/comments 管理 Issue（issueNumber、title、body、state=open|closed）；pull.list/create/update/merge/files 管理 Pull Request（pullNumber、title、head、base、body、draft、state=open|closed、mergeMethod=merge|squash|rebase、commitTitle、commitMessage）；action.list 列出 GitHub Actions 运行记录，action.rerun/cancel 重新运行或取消（runId）。',
   '限制与命名：不允许强推；普通 Git 与 Git LFS 上传拒绝单文件超过 100 MiB（104,857,600 字节，恰好 100 MiB 允许），超过 100 MiB 至 2GB 在开启 Git LFS 时自动走 LFS（需账号 LFS 额度，额度不足会明确失败），超过 2GB 的单个文件请改用 Release；Release 只有单个文件超过 2GB 时才自动转为每卷 2000MB 的仅存储 7z 分卷上传，文件夹不会被压缩或按总大小分卷（仅存储不减小总大小，还原需要 7-Zip 或兼容工具）。上传（quick、repo.upload、release）时远端文件名/文件夹名中的中文会逐段转为小写无声调英文全拼（发布说明.txt → fabushuoming.txt），ASCII 大小写、空格、符号与扩展名原样；只改远端名称，本地源文件与 sync 路径不变，返回结果中的路径/附件名为转换后的远端名称；转换后同音重名或与英文名冲突会直接报错，请先重命名本地文件。Release 附件遇到 GitHub already_exists（列表延迟/竞态）时由 GithubUP 自动重新读取列表并按策略改名或覆盖重试，最终名称以返回的 assets 为准；疑似密钥文件名会被拒绝或需确认；图形编辑只支持 UTF-8 文本且单文件约 1MB 以内。仓库页下载文件/文件夹、获取账号仓库列表与类型快速选择请在 GithubUP 图形界面操作。GitHub 管理/删除类操作需要令牌具备相应权限（如 Administration 写权限或 delete_repo 范围），权限不足会原样返回原因。',
-  'GitHub Token 只在 GithubUP 里，不在工具参数里，也不要向本工具提供令牌。',
+  'GitHub Token 只在 GithubUP 里，不在工具参数里，也不要向本工具提供令牌。除 repo.list 外 owner 与 repo 必填；删除类操作必须显式 confirm=true。',
 ].join('')
 
 const PARAMETERS = {
@@ -34,8 +35,8 @@ const PARAMETERS = {
   properties: {
     action: {
       type: 'string',
-      enum: ['upload', 'repo.get', 'repo.update', 'repo.delete', 'repo.upload', 'file.read', 'file.write', 'file.delete', 'branch.create', 'branch.delete', 'release.list', 'release.create', 'release.update', 'release.delete', 'release.delete_asset'],
-      description: '省略或 upload：按 mode 上传/同步/发布附件。repo.get 访问仓库；repo.update 修改仓库设置；repo.delete 删除仓库（confirm=true）；repo.upload 把本机文件/文件夹上传到指定分支的目录；file.read/file.write/file.delete 读写删文件；branch.create/branch.delete 管理分支；release.list/create/update/delete/delete_asset 管理 Releases。',
+      enum: ['upload', 'repo.list', 'repo.get', 'repo.update', 'repo.delete', 'repo.upload', 'repo.download', 'repo.star', 'repo.unstar', 'repo.starred', 'repo.fork', 'file.read', 'file.write', 'file.delete', 'file.download', 'branch.list', 'branch.create', 'branch.delete', 'tag.list', 'tag.create', 'tag.delete', 'commit.list', 'commit.get', 'commit.compare', 'release.list', 'release.create', 'release.update', 'release.delete', 'release.delete_asset', 'issue.list', 'issue.create', 'issue.update', 'issue.comment', 'issue.comments', 'pull.list', 'pull.create', 'pull.update', 'pull.merge', 'pull.files', 'action.list', 'action.rerun', 'action.cancel'],
+      description: '省略或 upload：按 mode 上传/同步/发布附件。repo.list 列出账号可访问仓库；repo.get/update/delete/upload/download/star/unstar/starred/fork 访问与管理仓库/下载/Star/Fork；file.read/write/delete/download 读写删下载文件；branch.list/create/delete、tag.list/create/delete 管理分支与 Tag；commit.list/get/compare 查看提交历史/详情/比较；release.* 管理 Releases 与附件；issue.* 管理 Issue；pull.* 管理 Pull Request；action.* 查看/重跑/取消 Actions 运行。',
     },
     mode: {
       type: 'string',
@@ -86,9 +87,22 @@ const PARAMETERS = {
     releaseId: { type: 'number', description: 'release.update / release.delete 的 Release 数字编号（release.list 返回）。' },
     assetId: { type: 'number', description: 'release.delete_asset 的附件数字编号（release.list 返回）。' },
     confirm: { type: 'boolean', description: 'repo.delete、release.delete、release.delete_asset 必须显式传 true，表示已确认这是不可恢复的删除操作。' },
+    repoType: { type: 'string', enum: ['all', 'public', 'private', 'internal', 'mine', 'org', 'fork', 'archived'], description: 'repo.list 的仓库类型筛选：all/public/private/internal/mine/org/fork/archived，省略为 all。' },
+    filter: { type: 'string', description: 'repo.list 可选：按仓库全名或描述包含的关键字过滤。' },
+    destination: { type: 'string', description: 'repo.download 的本机目标文件夹完整路径（直接保存为真实文件夹，不压缩）；file.download 的本机目标完整文件路径（含文件名）。' },
+    title: { type: 'string', description: 'issue.create/update、pull.create/update 的标题；pull.create、issue.create 必填。' },
+    state: { type: 'string', enum: ['open', 'closed', 'all'], description: 'issue.list、pull.list 的筛选状态（open/closed/all，默认 open）；issue.update、pull.update 的新状态只能是 open 或 closed。' },
+    issueNumber: { type: 'number', description: 'issue.update/comment/comments 的 Issue 编号。' },
+    pullNumber: { type: 'number', description: 'pull.update/merge/files 的 Pull Request 编号。' },
+    head: { type: 'string', description: 'pull.create 的来源分支（如 feature/x）；commit.compare 的比较目标引用。' },
+    base: { type: 'string', description: 'pull.create 的目标分支（如 main）；commit.compare 的基准引用。' },
+    mergeMethod: { type: 'string', enum: ['merge', 'squash', 'rebase'], description: 'pull.merge 的合并方式，默认 merge。' },
+    commitTitle: { type: 'string', description: 'pull.merge 可选：合并提交标题。' },
+    commitMessage: { type: 'string', description: 'pull.merge 可选：合并提交说明。' },
+    runId: { type: 'number', description: 'action.rerun / action.cancel 的 Actions 运行编号。' },
     accountId: { type: 'string', description: '可选：使用哪个已保存的 GithubUP 账号；省略用默认账号。' },
   },
-  required: ['owner', 'repo'],
+  required: [],
 }
 
 const OUTPUT_SCHEMA = {
@@ -127,6 +141,34 @@ const OUTPUT_SCHEMA = {
     deleted: { type: 'string' },
     releaseId: { type: 'number' },
     assetId: { type: 'number' },
+    repositories: { type: 'array', items: { type: 'object' } },
+    total: { type: 'number' },
+    count: { type: 'number' },
+    repoType: { type: 'string' },
+    repo: { type: 'string' },
+    starred: { type: 'boolean' },
+    destinationPath: { type: 'string' },
+    bytes: { type: 'number' },
+    lfsFiles: { type: 'number' },
+    tags: { type: 'array', items: { type: 'object' } },
+    commits: { type: 'array', items: { type: 'object' } },
+    comment: { type: 'object' },
+    comments: { type: 'array', items: { type: 'object' } },
+    issues: { type: 'array', items: { type: 'object' } },
+    pulls: { type: 'array', items: { type: 'object' } },
+    runs: { type: 'array', items: { type: 'object' } },
+    merge: { type: 'object' },
+    runId: { type: 'number' },
+    rerun: { type: 'boolean' },
+    cancelled: { type: 'boolean' },
+    tagInfo: { type: 'object' },
+    repository: { type: 'object' },
+    head: { type: 'string' },
+    base: { type: 'string' },
+    aheadBy: { type: 'number' },
+    behindBy: { type: 'number' },
+    totalCommits: { type: 'number' },
+    htmlUrl: { type: 'string' },
   },
 }
 
@@ -221,15 +263,27 @@ async function ensureRunning(config, base) {
   return { ok: false, error: '已尝试启动本机 GithubUP，但 30 秒内没有等到它开始监听。请手动打开 GithubUP 检查端口，或在「连接」页重新启用扩展。' }
 }
 
-const OPS_ACTIONS = ['repo.get', 'repo.update', 'repo.delete', 'repo.upload', 'file.read', 'file.write', 'file.delete', 'branch.create', 'branch.delete', 'release.list', 'release.create', 'release.update', 'release.delete', 'release.delete_asset']
+const OPS_ACTIONS = [
+  'repo.list', 'repo.get', 'repo.update', 'repo.delete', 'repo.upload', 'repo.download', 'repo.star', 'repo.unstar', 'repo.starred', 'repo.fork',
+  'file.read', 'file.write', 'file.delete', 'file.download',
+  'branch.list', 'branch.create', 'branch.delete',
+  'tag.list', 'tag.create', 'tag.delete',
+  'commit.list', 'commit.get', 'commit.compare',
+  'release.list', 'release.create', 'release.update', 'release.delete', 'release.delete_asset',
+  'issue.list', 'issue.create', 'issue.update', 'issue.comment', 'issue.comments',
+  'pull.list', 'pull.create', 'pull.update', 'pull.merge', 'pull.files',
+  'action.list', 'action.rerun', 'action.cancel',
+]
 
 function validateArgs(args) {
   if (!args || typeof args !== 'object') return '缺少参数。'
-  if (typeof args.owner !== 'string' || args.owner.trim() === '') return '缺少 owner（GitHub 登录名或组织名）。'
-  if (typeof args.repo !== 'string' || args.repo.trim() === '') return '缺少 repo（仓库名）。'
   if (args.action !== undefined && typeof args.action !== 'string') return 'action 必须是字符串。'
   const action = typeof args.action === 'string' && args.action.trim() !== '' ? args.action.trim().toLowerCase() : 'upload'
   if (action !== 'upload' && !OPS_ACTIONS.includes(action)) return `未知的 action：${args.action}。`
+  if (action !== 'repo.list') {
+    if (typeof args.owner !== 'string' || args.owner.trim() === '') return '缺少 owner（GitHub 登录名或组织名）。'
+    if (typeof args.repo !== 'string' || args.repo.trim() === '') return '缺少 repo（仓库名）。'
+  }
   if (args.visibility !== undefined && args.visibility !== 'public' && args.visibility !== 'private') return 'visibility 只能是 public 或 private。'
   if (action === 'upload') {
     if (!['quick', 'sync', 'release'].includes(args.mode)) return '上传时 mode 必须是 quick、sync 或 release。'
@@ -239,6 +293,14 @@ function validateArgs(args) {
   if (action === 'file.read' || action === 'file.write' || action === 'file.delete') {
     if (typeof args.path !== 'string' || args.path.trim() === '') return `${action} 需要 path（仓库内相对路径）。`
   }
+  if (action === 'file.download') {
+    if (typeof args.path !== 'string' || args.path.trim() === '') return 'file.download 需要 path（仓库内文件路径）。'
+    if (typeof args.destination !== 'string' || args.destination.trim() === '') return 'file.download 需要 destination（本机完整保存路径，含文件名）。'
+  }
+  if (action === 'repo.download') {
+    if (typeof args.destination !== 'string' || args.destination.trim() === '') return 'repo.download 需要 destination（本机目标文件夹完整路径）。'
+  }
+  if (action === 'repo.list' && args.repoType !== undefined && !['all', 'public', 'private', 'internal', 'mine', 'org', 'fork', 'archived'].includes(String(args.repoType).toLowerCase())) return 'repoType 只能是 all、public、private、internal、mine、org、fork 或 archived。'
   if (action === 'file.write' && typeof args.content !== 'string') return 'file.write 需要 content 字符串（完整的新内容）。'
   if (action === 'repo.upload' && (!Array.isArray(args.paths) || args.paths.length === 0 || args.paths.some((p) => typeof p !== 'string' || p.trim() === ''))) return 'repo.upload 需要 paths（一个或多个本机文件/文件夹绝对路径）。'
   if (action === 'file.delete' && (typeof args.sha !== 'string' || args.sha.trim() === '')) return 'file.delete 需要 sha（当前文件 SHA，可先用 file.read 获取）。'
@@ -248,13 +310,42 @@ function validateArgs(args) {
   if (action === 'release.create' && (typeof args.tag !== 'string' || args.tag.trim() === '')) return 'release.create 需要 tag。'
   if ((action === 'release.update' || action === 'release.delete') && !Number.isFinite(args.releaseId)) return `${action} 需要 releaseId（数字）。`
   if (action === 'release.delete_asset' && !Number.isFinite(args.assetId)) return 'release.delete_asset 需要 assetId（数字）。'
-  if ((action === 'repo.delete' || action === 'release.delete' || action === 'release.delete_asset') && args.confirm !== true) return `${action} 是不可恢复的删除操作，需要显式传入 confirm=true。`
+  if (action === 'tag.create' && (typeof args.tag !== 'string' || args.tag.trim() === '')) return 'tag.create 需要 tag（Tag 名称）。'
+  if (action === 'tag.delete') {
+    if (typeof args.tag !== 'string' || args.tag.trim() === '') return 'tag.delete 需要 tag（Tag 名称）。'
+    if (args.confirm !== true) return 'tag.delete 是删除操作，需要显式传入 confirm=true。'
+  }
+  if (action === 'commit.get' && (typeof args.sha !== 'string' || args.sha.trim() === '')) return 'commit.get 需要 sha（提交 SHA）。'
+  if (action === 'commit.compare') {
+    if (typeof args.base !== 'string' || args.base.trim() === '') return 'commit.compare 需要 base（基准分支/Tag/SHA）。'
+    if (typeof args.head !== 'string' || args.head.trim() === '') return 'commit.compare 需要 head（比较分支/Tag/SHA）。'
+  }
+  if (action === 'issue.create' && (typeof args.title !== 'string' || args.title.trim() === '')) return 'issue.create 需要 title（Issue 标题）。'
+  if (['issue.update', 'issue.comment', 'issue.comments'].includes(action) && !Number.isFinite(args.issueNumber)) return `${action} 需要 issueNumber（Issue 编号，数字）。`
+  if (action === 'issue.comment' && (typeof args.body !== 'string' || args.body.trim() === '')) return 'issue.comment 需要 body（评论内容）。'
+  if (['issue.update', 'pull.update'].includes(action)) {
+    if (typeof args.title !== 'string' && typeof args.body !== 'string' && typeof args.state !== 'string') return `${action} 需要至少提供 title、body、state 之一。`
+  }
+  if (action === 'pull.create') {
+    if (typeof args.title !== 'string' || args.title.trim() === '') return 'pull.create 需要 title（PR 标题）。'
+    if (typeof args.head !== 'string' || args.head.trim() === '') return 'pull.create 需要 head（来源分支）。'
+    if (typeof args.base !== 'string' || args.base.trim() === '') return 'pull.create 需要 base（目标分支）。'
+  }
+  if (['pull.update', 'pull.merge', 'pull.files'].includes(action) && !Number.isFinite(args.pullNumber)) return `${action} 需要 pullNumber（PR 编号，数字）。`
+  if (args.state !== undefined && ['issue.list', 'pull.list'].includes(action) && !['open', 'closed', 'all'].includes(args.state)) return 'list 的 state 只能是 open、closed 或 all。'
+  if (args.state !== undefined && ['issue.update', 'pull.update'].includes(action) && !['open', 'closed'].includes(args.state)) return 'update 的 state 只能是 open 或 closed。'
+  if (['action.rerun', 'action.cancel'].includes(action) && !Number.isFinite(args.runId)) return `${action} 需要 runId（数字）。`
+  if ((action === 'repo.delete' || action === 'release.delete' || action === 'release.delete_asset' || action === 'tag.delete') && args.confirm !== true) return `${action} 是不可恢复的删除操作，需要显式传入 confirm=true。`
   return null
 }
 
 function buildOperationBody(args, action) {
-  const body = { action, owner: args.owner.trim(), repo: args.repo.trim() }
-  for (const key of ['accountId', 'branch', 'from', 'path', 'sha', 'message', 'tag', 'name', 'body', 'description', 'homepage', 'visibility']) {
+  const body = { action }
+  if (action !== 'repo.list') {
+    body.owner = args.owner.trim()
+    body.repo = args.repo.trim()
+  }
+  for (const key of ['accountId', 'branch', 'from', 'path', 'sha', 'message', 'tag', 'name', 'body', 'description', 'homepage', 'visibility', 'destination', 'state', 'title', 'head', 'base', 'baseRef', 'mergeMethod', 'commitTitle', 'commitMessage', 'repoType', 'filter']) {
     if (typeof args[key] === 'string') body[key] = args[key]
   }
   if (typeof args.content === 'string') body.content = args.content
@@ -264,6 +355,9 @@ function buildOperationBody(args, action) {
   }
   if (Number.isFinite(args.releaseId)) body.releaseId = args.releaseId
   if (Number.isFinite(args.assetId)) body.assetId = args.assetId
+  if (Number.isFinite(args.issueNumber)) body.issueNumber = args.issueNumber
+  if (Number.isFinite(args.pullNumber)) body.pullNumber = args.pullNumber
+  if (Number.isFinite(args.runId)) body.runId = args.runId
   return body
 }
 
@@ -272,7 +366,7 @@ async function executeOperation(args, action, base, headers, exec) {
   try {
     res = await fetch(`${base}/v1/ops`, {
       method: 'POST', headers, body: JSON.stringify(buildOperationBody(args, action)),
-      signal: withTimeout(90000, exec?.signal),
+      signal: withTimeout(action === 'repo.download' || action === 'file.download' ? 7200000 : 90000, exec?.signal),
     })
   } catch (error) {
     if (exec?.signal?.aborted) return fail('cancelled', '操作已取消（如果请求已经到达 GithubUP，实际结果以本机日志为准）。')

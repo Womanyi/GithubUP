@@ -42,6 +42,7 @@ internal static class Program
         UnitTests.Register((name, run) => tests.Add((name, run)));
         IntegrationTests.Register((name, run) => tests.Add((name, run)));
         RepositoryTests.Register((name, run) => tests.Add((name, run)));
+        WorkbenchTests.Register((name, run) => tests.Add((name, run)));
 
         var passed = 0;
         var failed = 0;

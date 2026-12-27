@@ -1,4 +1,4 @@
-GithubUP · 使用说明（0.6.0）
+GithubUP · 使用说明（0.7.0）
 
 开发者：ManYi（LuLu）　邮箱：womanyi2023@outlook.com　许可证：GPL-3.0-or-later
 
@@ -11,7 +11,7 @@ GithubUP · 使用说明（0.6.0）
 2. 到「账号」页粘贴 GitHub 访问令牌，点击「测试连接」，成功后再点「保存账号」。支持两种 GitHub 令牌，粘贴哪一种都可以，不需要填写用户名或密码：
    · 经典 Personal Access Token（Token classic，通常以 ghp_ 开头）：勾选 repo 范围；创建组织仓库还需要相应组织权限。
    · Fine-grained personal access token（通常以 github_pat_ 开头）：Repository access 选目标仓库（或 All repositories），Permissions 给 Contents: Read and write；需要「没有仓库就创建」时再添加 Administration: Read and write（创建组织仓库需组织管理员授予权限）。
-   测试连接统一只请求 GET /user，对两种令牌都适用。令牌只保存在本机当前用户下（DPAPI 加密），界面只显示后四位；日志、错误详情与诊断中会脱敏为 ***。
+   测试连接统一只请求 GET /user，对两种令牌都适用。令牌只保存在本机当前用户下（DPAPI 加密），界面只显示后、位；日志、错误详情与诊断中会脱敏为 ***。
 3. 回到「上传」页：选择或拖入文件、文件夹（可混合、可多选），填写所有者与仓库名，选择公开（默认）或私人，点击「开始上传」。
 
 关于内置 Git 与安装时配置的环境：
@@ -38,7 +38,7 @@ GithubUP · 使用说明（0.6.0）
 · 仓库同步：选择一个本地已有的 Git 仓库目录（里面有 .git）。工具用应用内可改的作者名/邮箱提交并推送；没有 origin 时按填写的所有者/仓库名补上；没有改动不会制造空提交；本地与远程分歧时停止，绝不强推。文件夹原样提交，不压缩、不打包；单个文件超过 2GB 时会明确拒绝且不改写你的本地仓库（可改用快速上传、仓库页上传或 Release）。
   不是 Git 仓库的目录会询问是否改用快速上传，不会偷偷 git init。
 · 发布附件：选择一个已有仓库与 tag。tag 没有对应 Release 时自动创建，标题默认等于 tag。
-  文件夹不压缩、不打包：文件夹里的每个文件各自作为独立 Release 附件，保留原文件格式与原内容；附件名用 __ 表示目录层级（如 发布包__文档__readme.md），散文件仍按原名。沿用忽略规则、跳过空目录，附件名重复会在计划阶段提示。0.6.0 起不再提供「合并为 zip」选项/设置，也不会生成文件夹 zip。
+  文件夹不压缩、不打包：文件夹里的每个文件各自作为独立 Release 附件，保留原文件格式与原内容；附件名用 __ 表示目录层级（如 发布包__文档__readme.md），散文件仍按原名。沿用忽略规则、跳过空目录，附件名重复会在计划阶段提示。0.7.0 起不再提供「合并为 zip」选项/设置，也不会生成文件夹 zip。
   只有单个文件超过 2GB 才分卷：当某个文件本身超过 2GB 时，程序只把这个文件调用内置 7-Zip 以「仅存储」方式（-t7z -mx=0 -v2000m）打成每卷上限 2000MB（2000 MiB = 2,097,152,000 字节）的 7z 分卷：原文件名.7z.001、原文件名.7z.002…，再逐个作为独立 Release 附件上传；该原始超大文件不会直接上传。同一文件夹或同批选择里的其他文件全部保持原格式原样上传；文件夹合计超过 2GB 但每个单文件都未超限时不会分卷。仅存储不会压缩数据、也不会减小总大小（约等于原大小加上少量分卷头）。下载全部分卷到同一文件夹后，用 7-Zip 解压 .7z.001 即可还原原始文件。上传结束后临时分卷会自动清理。
   同名附件会询问「覆盖旧附件 / 自动改名 / 取消上传」，不会悄悄覆盖；分卷作为一个整体处理：自动改名时整组改成 原附件名-2.7z.001… 等连续卷名，覆盖时删除同一组旧分卷（含多余旧卷）再上传新组，不会出现缺卷或半组。
 
@@ -75,7 +75,7 @@ GithubUP · 使用说明（0.6.0）
 · 上传附件：先选中一个已有的 Release，点击「上传附件到此 Release →」，程序会跳到「上传」页的「发布附件」模式并填入仓库与 tag；
   选择文件/文件夹后点击「开始上传」即可。上传文件走与「发布附件」完全相同的流程（文件夹不压缩，逐个原文件作为附件；只有单个文件超过 2GB 才自动转为仅存储 7z 分卷；同名附件询问覆盖或自动改名等）。
 
-四、数据存放在哪
+、、数据存放在哪
 程序文件：安装目录（默认 %LocalAppData%\Programs\GithubUP），绿色版为解压目录。
 本机数据：%AppData%\GithubUP\
   accounts.bin    DPAPI 加密的账号与令牌
@@ -89,19 +89,19 @@ GithubUP · 使用说明（0.6.0）
 卸载时会连同 %AppData%\GithubUP 一起删除。卸载不会删除你的项目文件夹、你系统上原有的 Git、已上传到 GitHub 的内容或共享运行库文件夹。
 绿色版：在「关于与协议」页可以删除本机账号数据并打开绿色目录，再手工删除解压目录。
 
-五、连接 DeepSeek Harness（可选扩展 Dsh-GitHub-UP 0.6.0）
+五、连接 DeepSeek Harness（可选扩展 Dsh-GitHub-UP 0.7.0）
 安装 GithubUP 时不会启用扩展。要启用，请打开 GithubUP →「连接」页 →「启用扩展」。
 启用后请新开一个 DeepSeek Harness 会话，即可使用工具 github_up。它调用即执行，不再二次确认，默认新建公开仓库，只有显式指定 private 才是私人。
-除原有的 mode=quick/sync/release 上传外，0.6.0 还支持通过 action 访问/修改/删除仓库、读写删文件、上传本地文件/文件夹到仓库、管理分支与 Releases：
+除原有的 mode=quick/sync/release 上传外，0.7.0 还支持通过 action 访问/修改/删除仓库、读写删文件、上传本地文件/文件夹到仓库、管理分支与 Releases：
   repo.get、repo.update、repo.delete(confirm=true)、repo.upload、file.read、file.write、file.delete、branch.create、branch.delete、
   release.list、release.create、release.update、release.delete(confirm=true)、release.delete_asset(confirm=true)。
 所有操作都由本机 GithubUP 执行，权限不足时会返回 GitHub 的原因；删除仓库/Release/附件必须显式传 confirm=true。
-文件夹一律不压缩、不打包，保留原格式：mode=release 时文件夹内每个文件各自作为独立附件（名称用 __ 表示目录层级）；只有单个文件超过 2GB 时才自动转为每卷 2000MB 的仅存储 7z 分卷上传。mode=quick 与 repo.upload 遇到单个超过 2GB 的文件时只对该文件生成分卷并经 Git LFS 提交，其余文件原样；sync 超过 2GB 的单文件仍拒绝。mode=quick/sync 与 repo.upload 超过 100 MiB（至 2GB）的文件在应用设置开启 Git LFS 时自动使用 Git LFS。0.6.0 已移除 mergeFolders 参数（旧调用携带也会被忽略）。
+文件夹一律不压缩、不打包，保留原格式：mode=release 时文件夹内每个文件各自作为独立附件（名称用 __ 表示目录层级）；只有单个文件超过 2GB 时才自动转为每卷 2000MB 的仅存储 7z 分卷上传。mode=quick 与 repo.upload 遇到单个超过 2GB 的文件时只对该文件生成分卷并经 Git LFS 提交，其余文件原样；sync 超过 2GB 的单文件仍拒绝。mode=quick/sync 与 repo.upload 超过 100 MiB（至 2GB）的文件在应用设置开启 Git LFS 时自动使用 Git LFS。0.7.0 已移除 mergeFolders 参数（旧调用携带也会被忽略）。
 说明：仓库页的「下载文件/下载文件夹」功能在本机图形界面中使用；DSH 扩展不提供下载操作。
 扩展不保存、不读取 GitHub Token，也不自己执行 git 或调用 GitHub API；所有上传由本机 GithubUP 执行。
 详细说明见「连接」页与扩展文件夹里的 docs\DETAIL.md。
 
-六、卸载
+之、卸载
 开始菜单「卸载 GithubUP」或系统「应用和功能」。卸载程序会删除程序文件、内置 Git 副本、扩展文件、开始菜单项、当前用户卸载注册表项、Dsh-GitHub-UP 的登记、安装时加入的用户 PATH 段与 GITHUBUP_GIT_PATH，以及 %AppData%\GithubUP 中的账号、令牌、日志、配对口令与临时副本；不保留账号，不能恢复。
 
 七、许可证与作者

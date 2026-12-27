@@ -7,7 +7,7 @@
     $env:GITHUBUP_PUBLISH_TOKEN = 'github_pat_...'   或   github_pat_... 经典 ghp_... 均可
     powershell -NoProfile -ExecutionPolicy Bypass -File scripts\publish-github.ps1
 
-  默认：仓库 GithubUP 私人可见；发布 v0.6.0；上传 pack\ 下的 fdd 安装包与绿色包。
+  默认：仓库 GithubUP 私人可见；发布 v0.7.0；上传 pack\ 下的 fdd 安装包与绿色包。
   如仓库已存在：只更新源码（--ff 推送）并覆盖同名 Release 附件。
 #>
 param(
@@ -17,7 +17,7 @@ param(
     [switch]$Public,
     [switch]$SkipSource,
     [switch]$SkipRelease,
-    [string]$Tag = 'v0.6.0',
+    [string]$Tag = 'v0.7.0',
     [string]$SetupFile = '',
     [string]$PortableFile = ''
 )
@@ -26,12 +26,12 @@ $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path -Parent $PSScriptRoot
 Set-Location $repoRoot
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-$version = '0.6.0'
+$version = '0.7.0'
 if (-not $Token) { throw '没有 GitHub 令牌：请设置环境变量 GITHUBUP_PUBLISH_TOKEN（或传 -Token），然后重新运行。' }
 
 $apiHeaders = @{
     Authorization = "Bearer $Token"
-    'User-Agent' = 'GithubUP-Publisher/0.6.0'
+    'User-Agent' = 'GithubUP-Publisher/0.7.0'
     Accept = 'application/vnd.github+json'
     'X-GitHub-Api-Version' = '2022-11-28'
 }
@@ -182,12 +182,11 @@ GithubUP $version · 发布说明
 发布形态：框架依赖版（不含自包含 .NET 运行时）。目标电脑需要先安装 .NET 8 Desktop Runtime（x64）：https://dotnet.microsoft.com/download/dotnet/8.0
 Git 已随包内置 PortableGit，安装时会为当前用户配置 PATH（只追加 git\cmd）与 GITHUBUP_GIT_PATH，卸载时移除。
 
-本次更新（0.6.0）：
-1. 中文上传文件名自动转英文全拼：快速上传、仓库页上传、Release 发布附件生成远端名称时，逐段把中文汉字替换为小写无声调全拼（发布说明.txt → fabushuoming.txt、发布包/文档/说明.md → fabubao/wendang/shuoming.md、数据.bin → shuju.bin）；ASCII 大小写、空格、符号与扩展名保持原样。只改远端名称，本地源文件/文件夹与仓库同步路径完全不变；预览提示原名→全拼名；转换后同音重名、与英文名同名、文件与目录撞名会在计划阶段列为冲突并拒绝。Release 文件夹仍不压缩逐个原文件作附件，超过 2GB 的单个文件按全拼附件名分卷，解压还原本地原始中文文件名。底层为 MIT 许可的 TinyPinyin.Net 1.0.2（随包附带 TinyPinyin.dll 与许可证）。
-2. 修复 Release 附件「Validation Failed: ReleaseAsset already_exists」：识别为 release_asset_exists 后自动重新读取 Release 附件列表并恢复——改名策略自动加 -2 等后缀重试且不覆盖旧附件；覆盖策略重新删除实际存在的同名附件后以原名重试；分卷组中途（如 .002）冲突先回滚本轮已上传的前几卷再整组改名重新上传，保持卷号连续、不残留半组。若多次仍失败会明确报错。
-3. 新增账号仓库列表与类型快速选择：上传、仓库、Releases 页面新增「快速选择仓库」，选择账号后点击「获取仓库列表」即读取当前账号可访问的仓库（含私人、内部、组织、协作者、派生、归档等），类型下拉支持全部/公开/私人/内部/我创建的/组织仓库/派生/已归档筛选，选中即填入所有者、仓库名（快速上传同时填入默认分支）；获取失败显示原因，仍可手动填写。
-4. 继续保留：文件夹一律不压缩/不打包保留原格式；只有单个文件超过限制才自动分卷（仅存储 7z，每卷 2000MiB）；Git LFS（100MiB 精确边界、100MiB–2GB 自动 LFS）；仓库页下载文件与真实文件夹（不压缩、LFS 自动还原）。
-5. 测试扩充为 50 项并全部通过；仍为框架依赖版（需 .NET 8 Desktop Runtime x64），内置 PortableGit（含 git-lfs）、7-Zip 命令行与 TinyPinyin.dll。
+本次更新（0.7.0）：
+1. 新增「GitHub 工作台」页面：账号/仓库快速选择；分支与 Tag 列表/创建/删除；提交历史/详情/Patch 与 base…head 比较；Issues 列表/新建/编辑/关闭/重新打开/评论；Pull Requests 列表/新建/关闭/重新打开/合并（merge/squash/rebase）/文件变更；Actions 运行列表/重新运行/取消；GitHub API 支持 Star/Unstar/Fork。
+2. 插件 github_up 0.7.0 全功能同步：新增 repo.list（类型 all/public/private/internal/mine/org/fork/archived、关键字过滤，无需 owner/repo）、repo.star/unstar/starred/fork、repo.download/file.download（真实文件夹/文件不压缩，LFS 自动还原）、branch.list、tag.list/create/delete、commit.list/get/compare、issue.list/create/update/comment/comments、pull.list/create/update/merge/files、action.list/rerun/cancel；回环 /v1/ops 全部支持。
+3. 保留 0.6.0 全部能力：中文上传文件名转英文全拼；Release already_exists 自动恢复（改名/覆盖/分卷组回滚整组改名）；账号仓库列表与类型快速选择；文件夹不压缩、只有单个文件超过限制才仅存储分卷；Git LFS、仓库下载等。
+4. 测试扩充为 52 项并全部通过；仍为框架依赖版（需 .NET 8 Desktop Runtime x64），内置 PortableGit（含 git-lfs）、7-Zip 命令行与 TinyPinyin.dll。
 
 附件：
 - GithubUP-$version-win-x64-fdd-setup.exe：Inno Setup 安装包（当前用户安装，自带 PortableGit，含协议、免责声明、扩展文件与文档）
@@ -205,7 +204,7 @@ Git 已随包内置 PortableGit，安装时会为当前用户配置 PATH（只�
     $existing = Invoke-Api -Method Get -Path "/repos/$Owner/$Repo/releases/$($release.id)/assets?per_page=100"
     $uploadHeaders = @{
         Authorization = "Bearer $Token"
-        'User-Agent' = 'GithubUP-Publisher/0.6.0'
+        'User-Agent' = 'GithubUP-Publisher/0.7.0'
         Accept = 'application/vnd.github+json'
         'X-GitHub-Api-Version' = '2022-11-28'
     }

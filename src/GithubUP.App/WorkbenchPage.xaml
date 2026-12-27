@@ -1,0 +1,192 @@
+<UserControl x:Class="GithubUP.App.WorkbenchPage"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="clr-namespace:GithubUP.App"
+             Background="{StaticResource PaperBrush}"
+             FontFamily="Microsoft YaHei UI, Segoe UI">
+    <Grid Margin="24,18,24,14">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+        </Grid.RowDefinitions>
+        <StackPanel>
+            <TextBlock Text="GitHub 工作台" Style="{StaticResource H1}"/>
+            <TextBlock Margin="1,4,0,0" Style="{StaticResource Muted}" FontSize="13"
+                       Text="账号仓库列表与类型筛选、Star/Fork、分支与 Tag、提交历史/详情/比较、Issues、Pull Requests、Actions 运行管理。"/>
+        </StackPanel>
+        <Border Grid.Row="1" Style="{StaticResource Card}" Padding="14,10,14,10" Margin="0,10,0,0">
+            <StackPanel>
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="1.25*"/><ColumnDefinition Width="1*"/><ColumnDefinition Width="1*"/><ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Margin="0,0,9,0"><TextBlock Text="账号" Style="{StaticResource FieldLabel}"/><ComboBox x:Name="AccountCombo" Height="34" FontSize="13" VerticalContentAlignment="Center" SelectionChanged="AccountCombo_SelectionChanged" Padding="8,4"/></StackPanel>
+                    <StackPanel Grid.Column="1" Margin="0,0,9,0"><TextBlock Text="所有者" Style="{StaticResource FieldLabel}"/><TextBox x:Name="OwnerBox" Style="{StaticResource InputBox}" Height="34"/></StackPanel>
+                    <StackPanel Grid.Column="2" Margin="0,0,9,0"><TextBlock Text="仓库名" Style="{StaticResource FieldLabel}"/><TextBox x:Name="RepoBox" Style="{StaticResource InputBox}" Height="34"/></StackPanel>
+                    <StackPanel Grid.Column="3" Orientation="Horizontal" VerticalAlignment="Bottom">
+                        <Button x:Name="LoadOverviewButton" Content="读取概览" Style="{StaticResource PrimaryButton}" Padding="14,8" FontSize="12.5" Click="LoadOverviewButton_Click"/>
+                        <Button x:Name="OpenBrowserButton" Content="在浏览器打开" Style="{StaticResource SecondaryButton}" Padding="10,7" FontSize="12.5" Margin="6,0,0,0" Click="OpenBrowserButton_Click"/>
+                    </StackPanel>
+                </Grid>
+                <local:RepositoryPicker x:Name="RepoPicker" Margin="0,8,0,0"/>
+            </StackPanel>
+        </Border>
+        <TextBlock x:Name="StatusText" Grid.Row="2" Margin="2,7,2,0" FontSize="12.5" TextWrapping="Wrap" Foreground="{StaticResource MutedBrush}" Text="选择账号与仓库（或手动填写所有者/仓库名），然后使用下方各标签页；点击「读取概览」会同时加载分支、Tag 与提交。"/>
+
+        <TabControl x:Name="Tabs" Grid.Row="3" Margin="0,8,0,0" Background="Transparent" BorderThickness="0">
+            <!-- 分支与 Tag -->
+            <TabItem Header="分支与 Tag">
+                <Grid Margin="0,10,0,0">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="12"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                    <Border Style="{StaticResource Card}" Padding="12">
+                        <DockPanel>
+                            <StackPanel DockPanel.Dock="Top">
+                                <TextBlock Text="分支管理" FontWeight="SemiBold" Foreground="{StaticResource TextBrush}"/>
+                                <WrapPanel Margin="0,6,0,4">
+                                    <Button Content="加载分支" Style="{StaticResource SmallButton}" Click="LoadBranchesButton_Click" Margin="0,0,6,4"/>
+                                    <Button Content="删除选中分支" Style="{StaticResource SmallButton}" Click="DeleteBranchButton_Click" Margin="0,0,6,4"/>
+                                </WrapPanel>
+                                <WrapPanel Margin="0,0,0,6">
+                                    <TextBox x:Name="NewBranchBox" Style="{StaticResource InputBox}" Width="140" Height="30" FontSize="12" ToolTip="新分支名，如 feature/x"/>
+                                    <TextBox x:Name="BranchFromBox" Style="{StaticResource InputBox}" Width="120" Height="30" FontSize="12" Margin="6,0" ToolTip="来源分支/提交 SHA，留空用默认分支最新提交"/>
+                                    <Button Content="创建分支" Style="{StaticResource SmallButton}" Click="CreateBranchButton_Click"/>
+                                </WrapPanel>
+                            </StackPanel>
+                            <ListBox x:Name="BranchList" Background="Transparent" BorderThickness="0" FontFamily="Consolas, Microsoft YaHei UI" FontSize="12" DisplayMemberPath="Label"/>
+                        </DockPanel>
+                    </Border>
+                    <Border Grid.Column="2" Style="{StaticResource Card}" Padding="12">
+                        <DockPanel>
+                            <StackPanel DockPanel.Dock="Top">
+                                <TextBlock Text="Tag 管理" FontWeight="SemiBold" Foreground="{StaticResource TextBrush}"/>
+                                <WrapPanel Margin="0,6,0,4">
+                                    <Button Content="加载 Tag" Style="{StaticResource SmallButton}" Click="LoadTagsButton_Click" Margin="0,0,6,4"/>
+                                    <Button Content="删除选中 Tag" Style="{StaticResource SmallButton}" Click="DeleteTagButton_Click" Margin="0,0,6,4"/>
+                                </WrapPanel>
+                                <WrapPanel Margin="0,0,0,6">
+                                    <TextBox x:Name="NewTagBox" Style="{StaticResource InputBox}" Width="140" Height="30" FontSize="12" ToolTip="新 Tag 名，如 v1.0.0"/>
+                                    <TextBox x:Name="TagFromBox" Style="{StaticResource InputBox}" Width="120" Height="30" FontSize="12" Margin="6,0" ToolTip="来源分支/Tag/SHA，留空用仓库默认分支最新提交"/>
+                                    <Button Content="创建 Tag" Style="{StaticResource SmallButton}" Click="CreateTagButton_Click"/>
+                                </WrapPanel>
+                            </StackPanel>
+                            <ListBox x:Name="TagList" Background="Transparent" BorderThickness="0" FontFamily="Consolas, Microsoft YaHei UI" FontSize="12" DisplayMemberPath="Label"/>
+                        </DockPanel>
+                    </Border>
+                </Grid>
+            </TabItem>
+            <!-- 提交 -->
+            <TabItem Header="提交与比较">
+                <Grid Margin="0,10,0,0">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="1.05*"/><ColumnDefinition Width="12"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                    <Border Style="{StaticResource Card}" Padding="12">
+                        <DockPanel>
+                            <StackPanel DockPanel.Dock="Top">
+                                <TextBlock Text="提交历史" FontWeight="SemiBold" Foreground="{StaticResource TextBrush}"/>
+                                <WrapPanel Margin="0,6,0,6">
+                                    <TextBox x:Name="CommitBranchBox" Style="{StaticResource InputBox}" Width="95" Height="30" FontSize="12" ToolTip="分支/Tag/SHA，留空默认分支"/>
+                                    <TextBox x:Name="CommitPathBox" Style="{StaticResource InputBox}" Width="110" Height="30" FontSize="12" Margin="6,0" ToolTip="可选：只查看某个路径的提交"/>
+                                    <Button Content="加载提交" Style="{StaticResource SmallButton}" Click="LoadCommitsButton_Click" Margin="0,0,6,0"/>
+                                    <Button Content="查看详情" Style="{StaticResource SmallButton}" Click="ViewCommitButton_Click"/>
+                                </WrapPanel>
+                                <WrapPanel Margin="0,0,0,6">
+                                    <TextBlock Text="比较" VerticalAlignment="Center" FontSize="12" Margin="0,0,4,0" Foreground="{StaticResource MutedBrush}"/>
+                                    <TextBox x:Name="CompareBaseBox" Style="{StaticResource InputBox}" Width="85" Height="30" FontSize="12" ToolTip="基准 base，如 main"/>
+                                    <TextBlock Text="…" VerticalAlignment="Center" Margin="4,0"/>
+                                    <TextBox x:Name="CompareHeadBox" Style="{StaticResource InputBox}" Width="85" Height="30" FontSize="12" ToolTip="比较目标 head，如 feature/x"/>
+                                    <Button Content="比较" Style="{StaticResource SmallButton}" Click="CompareButton_Click" Margin="6,0,0,0"/>
+                                </WrapPanel>
+                            </StackPanel>
+                            <ListBox x:Name="CommitList" Background="Transparent" BorderThickness="0" FontFamily="Consolas, Microsoft YaHei UI" FontSize="12" DisplayMemberPath="Label"/>
+                        </DockPanel>
+                    </Border>
+                    <Border Grid.Column="2" Style="{StaticResource Card}" Padding="10">
+                        <TextBox x:Name="CommitOutputBox" Style="{StaticResource MultilineBox}" IsReadOnly="True" BorderThickness="0" Background="Transparent" FontFamily="Consolas, Microsoft YaHei UI" FontSize="12" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto" Text="选择提交后点击「查看详情」，或填写比较基准与目标后点击「比较」。"/>
+                    </Border>
+                </Grid>
+            </TabItem>
+            <!-- Issues -->
+            <TabItem Header="Issues">
+                <Grid Margin="0,10,0,0">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="1.05*"/><ColumnDefinition Width="12"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                    <Border Style="{StaticResource Card}" Padding="12">
+                        <DockPanel>
+                            <StackPanel DockPanel.Dock="Top">
+                                <TextBlock Text="Issues" FontWeight="SemiBold" Foreground="{StaticResource TextBrush}"/>
+                                <WrapPanel Margin="0,6,0,4">
+                                    <ComboBox x:Name="IssueStateCombo" Width="85" Height="30" FontSize="12" SelectedIndex="0"><ComboBoxItem Content="open"/><ComboBoxItem Content="closed"/><ComboBoxItem Content="all"/></ComboBox>
+                                    <Button Content="加载 Issues" Style="{StaticResource SmallButton}" Click="LoadIssuesButton_Click" Margin="6,0"/>
+                                    <Button Content="关闭选中" Style="{StaticResource SmallButton}" Click="CloseIssueButton_Click" Margin="0,0,6,0"/>
+                                    <Button Content="重新打开选中" Style="{StaticResource SmallButton}" Click="ReopenIssueButton_Click"/>
+                                </WrapPanel>
+                                <WrapPanel Margin="0,0,0,4">
+                                    <TextBox x:Name="IssueTitleBox" Style="{StaticResource InputBox}" Width="150" Height="30" FontSize="12" ToolTip="新 Issue 标题"/>
+                                    <TextBox x:Name="IssueBodyBox" Style="{StaticResource InputBox}" Width="170" Height="30" FontSize="12" Margin="6,0" ToolTip="新 Issue 正文"/>
+                                    <Button Content="新建 Issue" Style="{StaticResource SmallButton}" Click="CreateIssueButton_Click"/>
+                                </WrapPanel>
+                                <WrapPanel Margin="0,0,0,6">
+                                    <TextBox x:Name="IssueCommentBox" Style="{StaticResource InputBox}" Width="200" Height="30" FontSize="12" ToolTip="给选中 Issue 添加评论"/>
+                                    <Button Content="发表评论" Style="{StaticResource SmallButton}" Click="CommentIssueButton_Click" Margin="6,0,0,0"/>
+                                </WrapPanel>
+                            </StackPanel>
+                            <ListBox x:Name="IssueList" Background="Transparent" BorderThickness="0" FontSize="12" DisplayMemberPath="Label" SelectionChanged="IssueList_SelectionChanged"/>
+                        </DockPanel>
+                    </Border>
+                    <Border Grid.Column="2" Style="{StaticResource Card}" Padding="10">
+                        <TextBox x:Name="IssueOutputBox" Style="{StaticResource MultilineBox}" IsReadOnly="True" BorderThickness="0" Background="Transparent" FontFamily="Consolas, Microsoft YaHei UI" FontSize="12" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" Text="Issue 详情、正文与评论会显示在这里。"/>
+                    </Border>
+                </Grid>
+            </TabItem>
+            <!-- Pull Requests -->
+            <TabItem Header="Pull Requests">
+                <Grid Margin="0,10,0,0">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="1.05*"/><ColumnDefinition Width="12"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                    <Border Style="{StaticResource Card}" Padding="12">
+                        <DockPanel>
+                            <StackPanel DockPanel.Dock="Top">
+                                <TextBlock Text="Pull Requests" FontWeight="SemiBold" Foreground="{StaticResource TextBrush}"/>
+                                <WrapPanel Margin="0,6,0,4">
+                                    <ComboBox x:Name="PullStateCombo" Width="85" Height="30" FontSize="12" SelectedIndex="0"><ComboBoxItem Content="open"/><ComboBoxItem Content="closed"/><ComboBoxItem Content="all"/></ComboBox>
+                                    <Button Content="加载 PR" Style="{StaticResource SmallButton}" Click="LoadPullsButton_Click" Margin="6,0"/>
+                                    <Button Content="关闭选中" Style="{StaticResource SmallButton}" Click="ClosePullButton_Click" Margin="0,0,6,0"/>
+                                    <Button Content="重新打开" Style="{StaticResource SmallButton}" Click="ReopenPullButton_Click" Margin="0,0,6,0"/>
+                                </WrapPanel>
+                                <WrapPanel Margin="0,0,0,4">
+                                    <ComboBox x:Name="MergeMethodCombo" Width="85" Height="30" FontSize="12" SelectedIndex="0"><ComboBoxItem Content="merge"/><ComboBoxItem Content="squash"/><ComboBoxItem Content="rebase"/></ComboBox>
+                                    <Button Content="合并选中 PR" Style="{StaticResource SmallButton}" Click="MergePullButton_Click" Margin="6,0,6,0"/>
+                                    <Button Content="查看文件变更" Style="{StaticResource SmallButton}" Click="PullFilesButton_Click"/>
+                                </WrapPanel>
+                                <WrapPanel Margin="0,0,0,4">
+                                    <TextBox x:Name="PullTitleBox" Style="{StaticResource InputBox}" Width="130" Height="30" FontSize="12" ToolTip="新 PR 标题"/>
+                                    <TextBox x:Name="PullHeadBox" Style="{StaticResource InputBox}" Width="85" Height="30" FontSize="12" Margin="6,0" ToolTip="来源分支 head，如 feature/x"/>
+                                    <TextBox x:Name="PullBaseBox" Style="{StaticResource InputBox}" Width="75" Height="30" FontSize="12" ToolTip="目标分支 base，如 main"/>
+                                </WrapPanel>
+                                <WrapPanel Margin="0,0,0,6">
+                                    <TextBox x:Name="PullBodyBox" Style="{StaticResource InputBox}" Width="240" Height="30" FontSize="12" ToolTip="新 PR 正文"/>
+                                    <Button Content="新建 PR" Style="{StaticResource SmallButton}" Click="CreatePullButton_Click" Margin="6,0,0,0"/>
+                                </WrapPanel>
+                            </StackPanel>
+                            <ListBox x:Name="PullList" Background="Transparent" BorderThickness="0" FontSize="12" DisplayMemberPath="Label" SelectionChanged="PullList_SelectionChanged"/>
+                        </DockPanel>
+                    </Border>
+                    <Border Grid.Column="2" Style="{StaticResource Card}" Padding="10">
+                        <TextBox x:Name="PullOutputBox" Style="{StaticResource MultilineBox}" IsReadOnly="True" BorderThickness="0" Background="Transparent" FontFamily="Consolas, Microsoft YaHei UI" FontSize="12" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" Text="PR 详情、文件变更与合并结果会显示在这里。"/>
+                    </Border>
+                </Grid>
+            </TabItem>
+            <!-- Actions -->
+            <TabItem Header="Actions">
+                <Grid Margin="0,10,0,0">
+                    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+                    <StackPanel Orientation="Horizontal">
+                        <Button Content="加载 Actions 运行" Style="{StaticResource SmallButton}" Click="LoadRunsButton_Click"/>
+                        <Button Content="重新运行选中" Style="{StaticResource SmallButton}" Click="RerunButton_Click" Margin="6,0"/>
+                        <Button Content="取消选中运行" Style="{StaticResource SmallButton}" Click="CancelRunButton_Click" Margin="0,0"/>
+                    </StackPanel>
+                    <ListBox x:Name="RunList" Grid.Row="1" Margin="0,8,0,0" Background="Transparent" BorderThickness="0" FontFamily="Consolas, Microsoft YaHei UI" FontSize="12" DisplayMemberPath="Label"/>
+                </Grid>
+            </TabItem>
+        </TabControl>
+    </Grid>
+</UserControl>

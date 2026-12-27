@@ -225,7 +225,7 @@ public interface IGitHubApi
 }
 
 /// <summary>GitHub REST 客户端：建仓库、查分支、Release 与分块流式上传。日志里绝不出现令牌。</summary>
-public sealed class GitHubClient : IGitHubApi, IGitHubRepositoryApi, IGitHubAdminApi, IDisposable
+public sealed partial class GitHubClient : IGitHubApi, IGitHubRepositoryApi, IGitHubAdminApi, IGitHubWorkbenchApi, IDisposable
 {
     private readonly HttpClient _http;
     private readonly string _apiBase;

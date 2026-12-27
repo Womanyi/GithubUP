@@ -215,7 +215,7 @@ internal sealed class FakeGitHubApi : IGitHubApi
 }
 
 /// <summary>内存版 GitHub 仓库/管理接口：供 RepositoryService、GitHubAdminService 与回环 /v1/ops 测试使用，不访问网络。</summary>
-internal sealed class FakeRepositoryApi : IGitHubAdminApi
+internal sealed class FakeRepositoryApi : IGitHubWorkbenchApi
 {
     private sealed class FakeFile
     {
@@ -824,5 +824,199 @@ internal sealed class FakeRepositoryApi : IGitHubAdminApi
         }
 
         throw new UploadException("not_found", "Not Found");
+    }
+
+    // ───────── GitHub 工作台（Tag / 提交 / Issue / PR / Actions / Star / Fork）测试实现 ─────────
+    public bool IsStarred { get; set; }
+    public List<GitHubTag> Tags { get; } = new();
+    public List<GitHubCommitInfo> WorkbenchCommits { get; } = new();
+    public List<GitHubCommitFile> WorkbenchCommitFiles { get; } = new();
+    public GitHubCompareResult NextCompare { get; set; } = new();
+    public List<GitHubIssue> Issues { get; } = new();
+    public List<GitHubIssueComment> IssueComments { get; } = new();
+    public List<GitHubPullRequest> PullRequests { get; } = new();
+    public List<GitHubPullFile> PullFiles { get; } = new();
+    public List<GitHubWorkflowRun> WorkflowRuns { get; } = new();
+    private int _nextIssueNumber = 1;
+    private int _nextPullNumber = 1;
+    private long _nextCommentId = 9000;
+
+    public Task<bool> IsStarredAsync(string token, string owner, string repo, CancellationToken ct) { Calls.Add("IsStarred"); return Task.FromResult(IsStarred); }
+
+    public Task SetStarredAsync(string token, string owner, string repo, bool starred, CancellationToken ct)
+    {
+        Calls.Add(starred ? "Star" : "Unstar");
+        IsStarred = starred;
+        return Task.CompletedTask;
+    }
+
+    public Task<GitHubRepo> ForkRepoAsync(string token, string owner, string repo, CancellationToken ct)
+    {
+        Calls.Add("Fork");
+        var source = GetState(owner, repo).Repo;
+        var forkName = repo + "-fork";
+        var fork = new GitHubRepo { Id = ++_nextId, Name = forkName, FullName = "tester/" + forkName, HtmlUrl = $"https://github.com/tester/{forkName}", DefaultBranch = source.DefaultBranch, Fork = true, Owner = new GitHubOwner { Login = "tester", Type = "User" } };
+        _repos[Key("tester", forkName)] = new RepoState { Repo = fork };
+        return Task.FromResult(fork);
+    }
+
+    public Task<List<GitHubTag>> ListTagsAsync(string token, string owner, string repo, CancellationToken ct)
+    {
+        Calls.Add("ListTags");
+        GetState(owner, repo);
+        return Task.FromResult(Tags.ToList());
+    }
+
+    public Task<GitHubTag> CreateTagAsync(string token, string owner, string repo, string tagName, string? fromRef, CancellationToken ct)
+    {
+        Calls.Add("CreateTag");
+        GetState(owner, repo);
+        if (Tags.Any(t => t.Name == tagName)) throw new UploadException("validation", "Reference already exists");
+        var sha = string.IsNullOrWhiteSpace(fromRef) ? "headsha" : fromRef.Trim();
+        var tag = new GitHubTag { Name = tagName, Commit = new GitHubBranchCommit { Sha = sha } };
+        Tags.Add(tag);
+        return Task.FromResult(tag);
+    }
+
+    public Task DeleteTagAsync(string token, string owner, string repo, string tagName, CancellationToken ct)
+    {
+        Calls.Add("DeleteTag");
+        GetState(owner, repo);
+        var tag = Tags.FirstOrDefault(t => t.Name == tagName) ?? throw new UploadException("not_found", "Not Found");
+        Tags.Remove(tag);
+        return Task.CompletedTask;
+    }
+
+    public Task<List<GitHubCommitInfo>> ListCommitsAsync(string token, string owner, string repo, string? sha, string? path, int perPage, int page, CancellationToken ct)
+    {
+        Calls.Add("ListCommits:" + (sha ?? "default") + ":" + (path ?? ""));
+        GetState(owner, repo);
+        return Task.FromResult(WorkbenchCommits.ToList());
+    }
+
+    public Task<GitHubCommitDetail> GetCommitAsync(string token, string owner, string repo, string sha, CancellationToken ct)
+    {
+        Calls.Add("GetCommit:" + sha);
+        GetState(owner, repo);
+        var info = WorkbenchCommits.FirstOrDefault(c => c.Sha == sha) ?? new GitHubCommitInfo { Sha = sha, Message = "提交 " + sha };
+        return Task.FromResult(new GitHubCommitDetail { Info = info, Files = WorkbenchCommitFiles.ToList() });
+    }
+
+    public Task<GitHubCompareResult> CompareCommitsAsync(string token, string owner, string repo, string baseRef, string headRef, CancellationToken ct)
+    {
+        Calls.Add("Compare:" + baseRef + "..." + headRef);
+        GetState(owner, repo);
+        return Task.FromResult(NextCompare);
+    }
+
+    public Task<List<GitHubIssue>> ListIssuesAsync(string token, string owner, string repo, string state, int page, CancellationToken ct)
+    {
+        Calls.Add("ListIssues:" + state + ":page" + page);
+        GetState(owner, repo);
+        return Task.FromResult(Issues.Where(i => state == "all" || string.Equals(i.State, state, StringComparison.OrdinalIgnoreCase)).ToList());
+    }
+
+    public Task<GitHubIssue> CreateIssueAsync(string token, string owner, string repo, string title, string body, CancellationToken ct)
+    {
+        Calls.Add("CreateIssue");
+        GetState(owner, repo);
+        if (string.IsNullOrWhiteSpace(title)) throw new UploadException("invalid_args", "title required");
+        var issue = new GitHubIssue { Id = ++_nextId, Number = _nextIssueNumber++, Title = title, Body = body, State = "open", HtmlUrl = $"https://github.com/{owner}/{repo}/issues/{_nextIssueNumber}", CreatedAt = DateTimeOffset.UtcNow };
+        Issues.Add(issue);
+        return Task.FromResult(issue);
+    }
+
+    public Task<GitHubIssue> UpdateIssueAsync(string token, string owner, string repo, int number, string? title, string? body, string? state, CancellationToken ct)
+    {
+        Calls.Add("UpdateIssue:" + number);
+        GetState(owner, repo);
+        var issue = Issues.FirstOrDefault(i => i.Number == number) ?? throw new UploadException("not_found", "Not Found");
+        if (title is not null) issue.Title = title;
+        if (body is not null) issue.Body = body;
+        if (state is not null) issue.State = state;
+        return Task.FromResult(issue);
+    }
+
+    public Task<List<GitHubIssueComment>> ListIssueCommentsAsync(string token, string owner, string repo, int number, CancellationToken ct)
+    {
+        Calls.Add("ListIssueComments:" + number);
+        GetState(owner, repo);
+        return Task.FromResult(IssueComments.ToList());
+    }
+
+    public Task<GitHubIssueComment> AddIssueCommentAsync(string token, string owner, string repo, int number, string body, CancellationToken ct)
+    {
+        Calls.Add("AddIssueComment:" + number);
+        GetState(owner, repo);
+        if (string.IsNullOrWhiteSpace(body)) throw new UploadException("invalid_args", "body required");
+        var comment = new GitHubIssueComment { Id = ++_nextCommentId, Body = body, UserLogin = "tester", HtmlUrl = $"https://github.com/{owner}/{repo}/issues/{number}#issuecomment-{_nextCommentId}", CreatedAt = DateTimeOffset.UtcNow };
+        IssueComments.Add(comment);
+        return Task.FromResult(comment);
+    }
+
+    public Task<List<GitHubPullRequest>> ListPullRequestsAsync(string token, string owner, string repo, string state, int page, CancellationToken ct)
+    {
+        Calls.Add("ListPulls:" + state + ":page" + page);
+        GetState(owner, repo);
+        return Task.FromResult(PullRequests.Where(p => state == "all" || string.Equals(p.State, state, StringComparison.OrdinalIgnoreCase)).ToList());
+    }
+
+    public Task<GitHubPullRequest> CreatePullRequestAsync(string token, string owner, string repo, string title, string head, string baseRef, string body, bool draft, CancellationToken ct)
+    {
+        Calls.Add("CreatePull");
+        GetState(owner, repo);
+        var pr = new GitHubPullRequest { Id = ++_nextId, Number = _nextPullNumber++, Title = title, Body = body, State = "open", Draft = draft, HeadRef = head, BaseRef = baseRef, HtmlUrl = $"https://github.com/{owner}/{repo}/pull/{_nextPullNumber}" };
+        PullRequests.Add(pr);
+        return Task.FromResult(pr);
+    }
+
+    public Task<GitHubPullRequest> UpdatePullRequestAsync(string token, string owner, string repo, int number, string? title, string? body, string? state, CancellationToken ct)
+    {
+        Calls.Add("UpdatePull:" + number);
+        GetState(owner, repo);
+        var pr = PullRequests.FirstOrDefault(p => p.Number == number) ?? throw new UploadException("not_found", "Not Found");
+        if (title is not null) pr.Title = title;
+        if (body is not null) pr.Body = body;
+        if (state is not null) pr.State = state;
+        return Task.FromResult(pr);
+    }
+
+    public Task<GitHubMergeResult> MergePullRequestAsync(string token, string owner, string repo, int number, string? commitTitle, string? commitMessage, string method, CancellationToken ct)
+    {
+        Calls.Add("MergePull:" + number + ":" + method);
+        GetState(owner, repo);
+        var pr = PullRequests.FirstOrDefault(p => p.Number == number) ?? throw new UploadException("not_found", "Not Found");
+        pr.Merged = true;
+        pr.State = "closed";
+        pr.MergedAt = DateTimeOffset.UtcNow;
+        return Task.FromResult(new GitHubMergeResult { Sha = "merge" + number, Merged = true, Message = "Pull Request successfully merged" });
+    }
+
+    public Task<List<GitHubPullFile>> ListPullRequestFilesAsync(string token, string owner, string repo, int number, CancellationToken ct)
+    {
+        Calls.Add("PullFiles:" + number);
+        GetState(owner, repo);
+        return Task.FromResult(PullFiles.ToList());
+    }
+
+    public Task<List<GitHubWorkflowRun>> ListWorkflowRunsAsync(string token, string owner, string repo, int page, CancellationToken ct)
+    {
+        Calls.Add("ListRuns:page" + page);
+        GetState(owner, repo);
+        return Task.FromResult(WorkflowRuns.ToList());
+    }
+
+    public Task RerunWorkflowRunAsync(string token, string owner, string repo, long runId, CancellationToken ct)
+    {
+        Calls.Add("Rerun:" + runId);
+        GetState(owner, repo);
+        return Task.CompletedTask;
+    }
+
+    public Task CancelWorkflowRunAsync(string token, string owner, string repo, long runId, CancellationToken ct)
+    {
+        Calls.Add("CancelRun:" + runId);
+        GetState(owner, repo);
+        return Task.CompletedTask;
     }
 }

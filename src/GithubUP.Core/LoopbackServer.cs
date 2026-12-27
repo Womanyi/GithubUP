@@ -80,6 +80,20 @@ public sealed class GitOperationRequest
     public bool? Prerelease { get; set; }
     public bool? Archived { get; set; }
     public bool? Confirm { get; set; }
+    public string? Destination { get; set; }
+    public string? State { get; set; }
+    public string? Title { get; set; }
+    public string? Head { get; set; }
+    public string? BaseRef { get; set; }
+    public string? Base { get; set; }
+    public string? MergeMethod { get; set; }
+    public string? CommitTitle { get; set; }
+    public string? CommitMessage { get; set; }
+    public int? IssueNumber { get; set; }
+    public int? PullNumber { get; set; }
+    public long? RunId { get; set; }
+    public string? RepoType { get; set; }
+    public string? Filter { get; set; }
 }
 
 /// <summary>
@@ -95,12 +109,13 @@ public sealed class LoopbackServer : IAsyncDisposable
     private readonly TaskRunOptions? _taskOptions;
     private readonly RepositoryService _repositories;
     private readonly GitHubAdminService _admin;
+    private readonly GitHubWorkbenchService _workbench;
     private string _secret;
     private TcpListener? _listener;
     private CancellationTokenSource? _cts;
     private Task? _acceptLoop;
 
-    public LoopbackServer(TaskManager tasks, AccountService accounts, LogService log, SettingsService settings, string secret, TaskRunOptions? taskOptions = null, RepositoryService? repositories = null, GitHubAdminService? admin = null)
+    public LoopbackServer(TaskManager tasks, AccountService accounts, LogService log, SettingsService settings, string secret, TaskRunOptions? taskOptions = null, RepositoryService? repositories = null, GitHubAdminService? admin = null, GitHubWorkbenchService? workbench = null)
     {
         if (string.IsNullOrWhiteSpace(secret))
         {
@@ -115,6 +130,7 @@ public sealed class LoopbackServer : IAsyncDisposable
         _taskOptions = taskOptions;
         _repositories = repositories ?? new RepositoryService(accounts, settings);
         _admin = admin ?? new GitHubAdminService(accounts, settings);
+        _workbench = workbench ?? new GitHubWorkbenchService(accounts, settings);
     }
 
     public int Port { get; private set; }
@@ -590,21 +606,385 @@ public sealed class LoopbackServer : IAsyncDisposable
                 res["assetId"] = op.AssetId.Value;
                 return res;
             }
+            case "repo.list":
+            {
+                var repos = await _workbench.ListRepositoriesAsync(op.AccountId, ct).ConfigureAwait(false);
+                var type = (op.RepoType ?? op.Filter ?? "all").Trim().ToLowerInvariant();
+                if (type.StartsWith("type:", StringComparison.Ordinal)) type = type[5..];
+                var login = op.AccountId is null
+                    ? _accounts.Accounts.FirstOrDefault(a => a.IsDefault)?.Login ?? _accounts.Accounts.FirstOrDefault()?.Login ?? string.Empty
+                    : _accounts.Accounts.FirstOrDefault(a => a.Id == op.AccountId)?.Login ?? string.Empty;
+                bool internalRepo(GitHubRepo r) => string.Equals(r.Visibility, "internal", StringComparison.OrdinalIgnoreCase);
+                IEnumerable<GitHubRepo> query = repos;
+                query = type switch
+                {
+                    "public" => query.Where(r => !r.Private && !internalRepo(r)),
+                    "private" => query.Where(r => r.Private && !internalRepo(r)),
+                    "internal" => query.Where(internalRepo),
+                    "mine" => query.Where(r => string.Equals(r.Owner?.Login ?? r.FullName.Split('/').FirstOrDefault(), login, StringComparison.OrdinalIgnoreCase)),
+                    "org" => query.Where(r => string.Equals(r.Owner?.Type, "Organization", StringComparison.OrdinalIgnoreCase)),
+                    "fork" => query.Where(r => r.Fork),
+                    "archived" => query.Where(r => r.Archived),
+                    _ => query,
+                };
+                if (type is not ("all" or "public" or "private" or "internal" or "mine" or "org" or "fork" or "archived") && type.Length > 0)
+                {
+                    throw new UploadException("invalid_args", "repoType 只能是 all、public、private、internal、mine、org、fork 或 archived。");
+                }
+
+                if (!string.IsNullOrWhiteSpace(op.Filter))
+                {
+                    var f = op.Filter.Trim();
+                    query = query.Where(r => r.FullName.Contains(f, StringComparison.OrdinalIgnoreCase) || (r.Description ?? string.Empty).Contains(f, StringComparison.OrdinalIgnoreCase));
+                }
+
+                var list = query.OrderBy(r => r.FullName, StringComparer.OrdinalIgnoreCase).ToList();
+                var res = Ok(action, $"账号 {login} 可访问 {repos.Count} 个仓库，筛选后 {list.Count} 个（类型 {type}）。");
+                res["account"] = login;
+                res["repoType"] = type;
+                res["total"] = repos.Count;
+                res["count"] = list.Count;
+                res["repositories"] = list.Select(RepoDto).ToList();
+                return res;
+            }
+            case "repo.starred":
+            {
+                var starred = await _workbench.IsStarredAsync(op.AccountId, owner, repo, ct).ConfigureAwait(false);
+                var res = Ok(action, starred ? $"已 Star {owner}/{repo}。" : $"尚未 Star {owner}/{repo}。");
+                res["starred"] = starred;
+                return res;
+            }
+            case "repo.star":
+            case "repo.unstar":
+            {
+                var star = action == "repo.star";
+                await _workbench.SetStarredAsync(op.AccountId, owner, repo, star, ct).ConfigureAwait(false);
+                var res = Ok(action, star ? $"已 Star {owner}/{repo}。" : $"已取消 Star {owner}/{repo}。");
+                res["starred"] = star;
+                return res;
+            }
+            case "repo.fork":
+            {
+                var forked = await _workbench.ForkRepoAsync(op.AccountId, owner, repo, ct).ConfigureAwait(false);
+                var res = Ok(action, $"已请求 Fork {owner}/{repo} → {forked.FullName}。");
+                res["repository"] = RepoDto(forked);
+                return res;
+            }
+            case "repo.download":
+            {
+                if (string.IsNullOrWhiteSpace(op.Destination)) throw new UploadException("invalid_args", "repo.download 需要 destination（本机目标文件夹完整路径；文件将按仓库原目录结构直接保存为真实文件夹，不压缩）。");
+                var session = await _repositories.OpenAsync(op.AccountId, owner, repo, branch, ct).ConfigureAwait(false);
+                var outcome = await _repositories.DownloadFolderAsync(session, op.Path ?? string.Empty, op.Destination!, null, ct).ConfigureAwait(false);
+                var res = Ok(action, $"已从 {owner}/{repo}@{session.Branch} 的{(string.IsNullOrEmpty(op.Path) ? "根目录" : "/" + op.Path.Trim('/'))} 下载 {outcome.Files} 个文件到真实文件夹 {outcome.DestinationPath}（不压缩；其中 Git LFS 还原 {outcome.LfsFiles} 个）。");
+                res["branch"] = session.Branch;
+                res["destinationPath"] = outcome.DestinationPath;
+                res["files"] = outcome.Files;
+                res["bytes"] = outcome.Bytes;
+                res["lfsFiles"] = outcome.LfsFiles;
+                return res;
+            }
+            case "file.download":
+            {
+                if (string.IsNullOrWhiteSpace(op.Destination)) throw new UploadException("invalid_args", "file.download 需要 destination（本机保存的完整文件路径）。");
+                var session = await _repositories.OpenAsync(op.AccountId, owner, repo, branch, ct).ConfigureAwait(false);
+                var outcome = await _repositories.DownloadFileAsync(session, op.Path ?? string.Empty, op.Destination!, null, ct).ConfigureAwait(false);
+                var res = Ok(action, $"已下载 {op.Path}（{outcome.Bytes} 字节）到 {outcome.DestinationPath}（Git LFS 还原 {outcome.LfsFiles} 个）。");
+                res["branch"] = session.Branch;
+                res["path"] = op.Path;
+                res["destinationPath"] = outcome.DestinationPath;
+                res["bytes"] = outcome.Bytes;
+                res["files"] = outcome.Files;
+                res["lfsFiles"] = outcome.LfsFiles;
+                return res;
+            }
+            case "branch.list":
+            {
+                var session = await _repositories.OpenAsync(op.AccountId, owner, repo, branch, ct).ConfigureAwait(false);
+                var res = Ok(action, $"仓库 {owner}/{repo} 有 {session.Branches.Count} 个分支（当前 {session.Branch}）。");
+                res["branch"] = session.Branch;
+                res["branches"] = session.Branches.Select(BranchDto).ToList();
+                return res;
+            }
+            case "tag.list":
+            {
+                var tags = await _workbench.ListTagsAsync(op.AccountId, owner, repo, ct).ConfigureAwait(false);
+                var res = Ok(action, $"仓库 {owner}/{repo} 有 {tags.Count} 个 Tag。");
+                res["tags"] = tags.Select(t => new Dictionary<string, object?> { ["name"] = t.Name, ["sha"] = t.Sha }).ToList();
+                return res;
+            }
+            case "tag.create":
+            {
+                var name = (op.Tag ?? op.Name ?? string.Empty).Trim();
+                var created = await _workbench.CreateTagAsync(op.AccountId, owner, repo, name, op.From, ct).ConfigureAwait(false);
+                var res = Ok(action, $"已创建 Tag {created.Name}（指向 {Short(created.Sha)}）。");
+                res["tagInfo"] = new Dictionary<string, object?> { ["name"] = created.Name, ["sha"] = created.Sha };
+                return res;
+            }
+            case "tag.delete":
+            {
+                var name = (op.Tag ?? op.Name ?? string.Empty).Trim();
+                if (op.Confirm != true) throw new UploadException("confirmation_required", "删除 Tag 需要显式传入 confirm=true 确认。");
+                await _workbench.DeleteTagAsync(op.AccountId, owner, repo, name, ct).ConfigureAwait(false);
+                var res = Ok(action, $"已删除 Tag {name}。");
+                res["deleted"] = "tag:" + name;
+                return res;
+            }
+            case "commit.list":
+            {
+                var commits = await _workbench.ListCommitsAsync(op.AccountId, owner, repo, op.Branch, op.Path, 30, 1, ct).ConfigureAwait(false);
+                var res = Ok(action, $"已获取 {owner}/{repo} 的 {commits.Count} 条提交记录。");
+                res["commits"] = commits.Select(CommitInfoDto).ToList();
+                return res;
+            }
+            case "commit.get":
+            {
+                var sha = (op.Sha ?? string.Empty).Trim();
+                if (sha.Length == 0) throw new UploadException("invalid_args", "commit.get 需要 sha。");
+                var detail = await _workbench.GetCommitAsync(op.AccountId, owner, repo, sha, ct).ConfigureAwait(false);
+                var res = Ok(action, $"提交 {Short(detail.Info.Sha)}：{FirstLine(detail.Info.Message)}（{detail.Files.Count} 个文件变更）。");
+                res["commit"] = CommitInfoDto(detail.Info);
+                res["files"] = detail.Files.Select(CommitFileDto).ToList();
+                return res;
+            }
+            case "commit.compare":
+            {
+                var baseRef = (op.BaseRef ?? op.Base ?? string.Empty).Trim();
+                var headRef = (op.Head ?? string.Empty).Trim();
+                if (baseRef.Length == 0 || headRef.Length == 0) throw new UploadException("invalid_args", "commit.compare 需要 base 与 head。");
+                var cmp = await _workbench.CompareCommitsAsync(op.AccountId, owner, repo, baseRef, headRef, ct).ConfigureAwait(false);
+                var res = Ok(action, $"{baseRef}…{headRef}：状态 {cmp.Status}，领先 {cmp.AheadBy}、落后 {cmp.BehindBy}，共 {cmp.TotalCommits} 个提交、{cmp.Files.Count} 个文件变更。");
+                res["status"] = cmp.Status;
+                res["aheadBy"] = cmp.AheadBy;
+                res["behindBy"] = cmp.BehindBy;
+                res["totalCommits"] = cmp.TotalCommits;
+                res["htmlUrl"] = cmp.HtmlUrl;
+                res["commits"] = cmp.Commits.Select(CommitInfoDto).ToList();
+                res["files"] = cmp.Files.Select(CommitFileDto).ToList();
+                return res;
+            }
+            case "issue.list":
+            {
+                var issues = await _workbench.ListIssuesAsync(op.AccountId, owner, repo, op.State ?? "open", 1, ct).ConfigureAwait(false);
+                var only = issues.Where(i => !i.IsPullRequest).ToList();
+                var res = Ok(action, $"已获取 {owner}/{repo} 的 {only.Count} 个 Issue（状态 {op.State ?? "open"}）。");
+                res["issues"] = only.Select(IssueDto).ToList();
+                return res;
+            }
+            case "issue.create":
+            {
+                var created = await _workbench.CreateIssueAsync(op.AccountId, owner, repo, op.Title ?? string.Empty, op.Body ?? string.Empty, ct).ConfigureAwait(false);
+                var res = Ok(action, $"已创建 Issue #{created.Number}：{created.Title}。");
+                res["issue"] = IssueDto(created);
+                return res;
+            }
+            case "issue.update":
+            {
+                if (op.IssueNumber is null) throw new UploadException("invalid_args", "issue.update 需要 issueNumber。");
+                var updated = await _workbench.UpdateIssueAsync(op.AccountId, owner, repo, op.IssueNumber.Value, op.Title, op.Body, op.State, ct).ConfigureAwait(false);
+                var res = Ok(action, $"已更新 Issue #{updated.Number}（状态 {updated.State}）。");
+                res["issue"] = IssueDto(updated);
+                return res;
+            }
+            case "issue.comment":
+            {
+                if (op.IssueNumber is null) throw new UploadException("invalid_args", "issue.comment 需要 issueNumber。");
+                var comment = await _workbench.AddIssueCommentAsync(op.AccountId, owner, repo, op.IssueNumber.Value, op.Body ?? string.Empty, ct).ConfigureAwait(false);
+                var res = Ok(action, $"已评论 Issue #{op.IssueNumber}（评论 id={comment.Id}）。");
+                res["comment"] = CommentDto(comment);
+                return res;
+            }
+            case "issue.comments":
+            {
+                if (op.IssueNumber is null) throw new UploadException("invalid_args", "issue.comments 需要 issueNumber。");
+                var comments = await _workbench.ListIssueCommentsAsync(op.AccountId, owner, repo, op.IssueNumber.Value, ct).ConfigureAwait(false);
+                var res = Ok(action, $"Issue #{op.IssueNumber} 有 {comments.Count} 条评论。");
+                res["comments"] = comments.Select(CommentDto).ToList();
+                return res;
+            }
+            case "pull.list":
+            {
+                var pulls = await _workbench.ListPullRequestsAsync(op.AccountId, owner, repo, op.State ?? "open", 1, ct).ConfigureAwait(false);
+                var res = Ok(action, $"已获取 {owner}/{repo} 的 {pulls.Count} 个 Pull Request（状态 {op.State ?? "open"}）。");
+                res["pulls"] = pulls.Select(PullDto).ToList();
+                return res;
+            }
+            case "pull.create":
+            {
+                var created = await _workbench.CreatePullRequestAsync(op.AccountId, owner, repo, op.Title ?? string.Empty, op.Head ?? string.Empty, op.BaseRef ?? op.Base ?? string.Empty, op.Body ?? string.Empty, op.Draft ?? false, ct).ConfigureAwait(false);
+                var res = Ok(action, $"已创建 Pull Request #{created.Number}：{created.Title}（{created.HeadRef} → {created.BaseRef}）。");
+                res["pull"] = PullDto(created);
+                return res;
+            }
+            case "pull.update":
+            {
+                if (op.PullNumber is null) throw new UploadException("invalid_args", "pull.update 需要 pullNumber。");
+                var updated = await _workbench.UpdatePullRequestAsync(op.AccountId, owner, repo, op.PullNumber.Value, op.Title, op.Body, op.State, ct).ConfigureAwait(false);
+                var res = Ok(action, $"已更新 Pull Request #{updated.Number}（状态 {updated.State}）。");
+                res["pull"] = PullDto(updated);
+                return res;
+            }
+            case "pull.merge":
+            {
+                if (op.PullNumber is null) throw new UploadException("invalid_args", "pull.merge 需要 pullNumber。");
+                var merged = await _workbench.MergePullRequestAsync(op.AccountId, owner, repo, op.PullNumber.Value, op.CommitTitle, op.CommitMessage, op.MergeMethod ?? "merge", ct).ConfigureAwait(false);
+                var res = Ok(action, merged.Merged ? $"已合并 Pull Request #{op.PullNumber}（{Short(merged.Sha)}）：{merged.Message}" : $"GitHub 未合并 Pull Request #{op.PullNumber}：{merged.Message}");
+                res["merge"] = new Dictionary<string, object?> { ["sha"] = merged.Sha, ["merged"] = merged.Merged, ["message"] = merged.Message };
+                return res;
+            }
+            case "pull.files":
+            {
+                if (op.PullNumber is null) throw new UploadException("invalid_args", "pull.files 需要 pullNumber。");
+                var files = await _workbench.ListPullRequestFilesAsync(op.AccountId, owner, repo, op.PullNumber.Value, ct).ConfigureAwait(false);
+                var res = Ok(action, $"Pull Request #{op.PullNumber} 有 {files.Count} 个文件变更。");
+                res["files"] = files.Select(f => new Dictionary<string, object?> { ["filename"] = f.Filename, ["status"] = f.Status, ["additions"] = f.Additions, ["deletions"] = f.Deletions, ["changes"] = f.Changes, ["patch"] = f.Patch, ["rawUrl"] = f.RawUrl, ["blobUrl"] = f.BlobUrl }).ToList();
+                return res;
+            }
+            case "action.list":
+            {
+                var runs = await _workbench.ListWorkflowRunsAsync(op.AccountId, owner, repo, 1, ct).ConfigureAwait(false);
+                var res = Ok(action, $"仓库 {owner}/{repo} 最近有 {runs.Count} 次 Actions 运行记录。");
+                res["runs"] = runs.Select(RunDto).ToList();
+                return res;
+            }
+            case "action.rerun":
+            {
+                if (op.RunId is null) throw new UploadException("invalid_args", "action.rerun 需要 runId。");
+                await _workbench.RerunWorkflowRunAsync(op.AccountId, owner, repo, op.RunId.Value, ct).ConfigureAwait(false);
+                var res = Ok(action, $"已请求重新运行 Actions run {op.RunId}。");
+                res["runId"] = op.RunId.Value;
+                res["rerun"] = true;
+                return res;
+            }
+            case "action.cancel":
+            {
+                if (op.RunId is null) throw new UploadException("invalid_args", "action.cancel 需要 runId。");
+                await _workbench.CancelWorkflowRunAsync(op.AccountId, owner, repo, op.RunId.Value, ct).ConfigureAwait(false);
+                var res = Ok(action, $"已请求取消 Actions run {op.RunId}。");
+                res["runId"] = op.RunId.Value;
+                res["cancelled"] = true;
+                return res;
+            }
             default:
-                throw new UploadException("invalid_args", "未知的 action：" + (op.Action ?? "(空)") + "。可用：repo.get、repo.update、repo.delete、repo.upload、file.read、file.write、file.delete、branch.create、branch.delete、release.list、release.create、release.update、release.delete、release.delete_asset。");
+                throw new UploadException("invalid_args", "未知的 action：" + (op.Action ?? "(空)") + "。可用：upload、repo.get/list/update/delete/upload/download/star/unstar/starred/fork、file.read/write/delete/download、branch.list/create/delete、tag.list/create/delete、commit.list/get/compare、release.list/create/update/delete/delete_asset、issue.list/create/update/comment/comments、pull.list/create/update/merge/files、action.list/rerun/cancel。");
         }
     }
 
     private static string Short(string? sha) => string.IsNullOrEmpty(sha) ? string.Empty : sha.Length <= 7 ? sha : sha[..7];
 
+    private static string FirstLine(string? text)
+    {
+        if (string.IsNullOrEmpty(text)) return string.Empty;
+        var line = text.Split('\n')[0].Trim();
+        return line.Length <= 100 ? line : line[..100] + "…";
+    }
+
+    private static Dictionary<string, object?> CommitInfoDto(GitHubCommitInfo c) => new()
+    {
+        ["sha"] = c.Sha,
+        ["htmlUrl"] = c.HtmlUrl,
+        ["message"] = c.Message,
+        ["authorName"] = c.AuthorName,
+        ["authorEmail"] = c.AuthorEmail,
+        ["authorDate"] = c.AuthorDate,
+        ["parents"] = c.Parents.Select(p => p.Sha).ToList(),
+    };
+
+    private static Dictionary<string, object?> CommitFileDto(GitHubCommitFile f) => new()
+    {
+        ["filename"] = f.Filename,
+        ["status"] = f.Status,
+        ["additions"] = f.Additions,
+        ["deletions"] = f.Deletions,
+        ["changes"] = f.Changes,
+        ["patch"] = f.Patch,
+        ["rawUrl"] = f.RawUrl,
+        ["blobUrl"] = f.BlobUrl,
+    };
+
+    private static Dictionary<string, object?> IssueDto(GitHubIssue i) => new()
+    {
+        ["id"] = i.Id,
+        ["number"] = i.Number,
+        ["title"] = i.Title,
+        ["body"] = i.Body,
+        ["state"] = i.State,
+        ["stateReason"] = i.StateReason,
+        ["htmlUrl"] = i.HtmlUrl,
+        ["user"] = i.UserLogin,
+        ["labels"] = i.Labels,
+        ["comments"] = i.Comments,
+        ["isPullRequest"] = i.IsPullRequest,
+        ["createdAt"] = i.CreatedAt,
+        ["updatedAt"] = i.UpdatedAt,
+        ["closedAt"] = i.ClosedAt,
+    };
+
+    private static Dictionary<string, object?> CommentDto(GitHubIssueComment c) => new()
+    {
+        ["id"] = c.Id,
+        ["body"] = c.Body,
+        ["htmlUrl"] = c.HtmlUrl,
+        ["user"] = c.UserLogin,
+        ["createdAt"] = c.CreatedAt,
+        ["updatedAt"] = c.UpdatedAt,
+    };
+
+    private static Dictionary<string, object?> PullDto(GitHubPullRequest p) => new()
+    {
+        ["id"] = p.Id,
+        ["number"] = p.Number,
+        ["title"] = p.Title,
+        ["body"] = p.Body,
+        ["state"] = p.State,
+        ["draft"] = p.Draft,
+        ["merged"] = p.Merged,
+        ["mergeable"] = p.Mergeable,
+        ["mergedAt"] = p.MergedAt,
+        ["htmlUrl"] = p.HtmlUrl,
+        ["user"] = p.UserLogin,
+        ["headRef"] = p.HeadRef,
+        ["headSha"] = p.HeadSha,
+        ["baseRef"] = p.BaseRef,
+        ["baseSha"] = p.BaseSha,
+        ["createdAt"] = p.CreatedAt,
+        ["updatedAt"] = p.UpdatedAt,
+        ["comments"] = p.Comments,
+        ["commits"] = p.Commits,
+        ["additions"] = p.Additions,
+        ["deletions"] = p.Deletions,
+        ["changedFiles"] = p.ChangedFiles,
+    };
+
+    private static Dictionary<string, object?> RunDto(GitHubWorkflowRun r) => new()
+    {
+        ["id"] = r.Id,
+        ["name"] = r.Name,
+        ["displayTitle"] = r.DisplayTitle,
+        ["runNumber"] = r.RunNumber,
+        ["event"] = r.Event,
+        ["status"] = r.Status,
+        ["conclusion"] = r.Conclusion,
+        ["htmlUrl"] = r.HtmlUrl,
+        ["headBranch"] = r.HeadBranch,
+        ["headSha"] = r.HeadSha,
+        ["actor"] = r.ActorLogin,
+        ["createdAt"] = r.CreatedAt,
+        ["updatedAt"] = r.UpdatedAt,
+    };
+
     private static Dictionary<string, object?> RepoDto(GitHubRepo r) => new()
     {
+        ["id"] = r.Id,
         ["fullName"] = r.FullName,
         ["name"] = r.Name,
         ["owner"] = r.Owner?.Login,
+        ["ownerType"] = r.Owner?.Type,
         ["description"] = r.Description,
         ["private"] = r.Private,
-        ["visibility"] = r.Private ? "private" : "public",
+        ["visibility"] = !string.IsNullOrEmpty(r.Visibility) ? r.Visibility : (r.Private ? "private" : "public"),
+        ["fork"] = r.Fork,
+        ["archived"] = r.Archived,
+        ["updatedAt"] = r.UpdatedAt,
         ["defaultBranch"] = r.DefaultBranch,
         ["htmlUrl"] = r.HtmlUrl,
     };

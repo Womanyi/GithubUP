@@ -21,6 +21,7 @@ public partial class MainWindow : Window
     public UploadPage Upload { get; }
     public RepositoryPage Repository { get; }
     public ReleasesPage Releases { get; }
+    public WorkbenchPage Workbench { get; }
     public ProgressPage Progress { get; }
     public AccountsPage Accounts { get; }
     public SettingsPage SettingsView { get; }
@@ -34,6 +35,7 @@ public partial class MainWindow : Window
         Upload = new UploadPage(this);
         Repository = new RepositoryPage(this);
         Releases = new ReleasesPage(this);
+        Workbench = new WorkbenchPage(this);
         Progress = new ProgressPage(this);
         Accounts = new AccountsPage(this);
         SettingsView = new SettingsPage(this);
@@ -42,6 +44,7 @@ public partial class MainWindow : Window
         _pages["upload"] = Upload;
         _pages["repo"] = Repository;
         _pages["releases"] = Releases;
+        _pages["workbench"] = Workbench;
         _pages["progress"] = Progress;
         _pages["accounts"] = Accounts;
         _pages["settings"] = SettingsView;
@@ -50,6 +53,7 @@ public partial class MainWindow : Window
         _nav["upload"] = NavUpload;
         _nav["repo"] = NavRepo;
         _nav["releases"] = NavReleases;
+        _nav["workbench"] = NavWorkbench;
         _nav["progress"] = NavProgress;
         _nav["accounts"] = NavAccounts;
         _nav["settings"] = NavSettings;
