@@ -2,6 +2,21 @@
 
 本项目每次发布都记录在这里。安装包内的 docs 文件夹带一份副本。
 
+## 0.2.0 — 2026-12-27
+
+### 新增
+- **仓库页（访问指定仓库 + 图形化编辑）**：选择账号并填写所有者、仓库名与分支（分支可下拉选择并即时切换），浏览仓库可见性/描述/默认分支与目录树；点击文件夹进入、点击文件查看；可新建 UTF-8 文本文件、编辑已有文本、删除文件，每次保存/删除都通过 GitHub Contents API 生成一次提交并可填写提交说明；未保存修改有确认提醒，更新使用 SHA 防止覆盖他人改动；二进制文件与超过 1MB 的文件只读提示；防止误写 `.git` 内部路径。
+- **仓库设置与删除**：在仓库页点击「仓库设置与删除…」可修改描述、主页、公开/私人可见性、归档状态；永久删除仓库需输入完整仓库名并再次确认。权限不足（需要 Administration 写权限或对应经典令牌范围）时原样提示原因。
+- **Releases 页**：列出仓库 Releases 与附件；新建、修改 tag/标题/正文/草稿/预发布；删除 Release（保留 git tag）与删除单个附件均需确认；「上传附件到此 Release →」把仓库与 tag 带入发布附件模式复用现有上传流程（文件夹自动打 zip、同名附件保护等）。
+- **DSH 插件 Dsh-GitHub-UP 0.2.0**：工具 `github_up` 保留原 upload/quick/sync/release 用法并新增 `action`：`repo.get`、`repo.update`、`repo.delete`、`file.read`、`file.write`、`file.delete`、`branch.create`、`branch.delete`、`release.list`、`release.create`、`release.update`、`release.delete`、`release.delete_asset`。删除仓库、Release、附件必须显式 `confirm=true`；所有操作仍由本机 GithubUP 执行，插件不保存令牌。
+- 本机回环新增 `POST /v1/ops`（与任务接口一样需要配对口令），支撑插件的仓库、文件、分支与 Release 管理操作。
+- 发布包与绿色包更新为 0.2.0（框架依赖版；内置 PortableGit；安装时配置当前用户 PATH 与 `GITHUBUP_GIT_PATH`）。
+
+### 说明
+- 本轮只输出框架依赖版，不输出自包含 .NET 运行时安装包。
+- 自动化测试扩充为 28 项，新增仓库访问/编辑、仓库设置删除、分支、Release 管理、管理 API HTTP 与回环 `/v1/ops` 测试；所有测试只使用临时数据目录、内存 Fake 与模拟 HTTP，**不触碰已安装的 GithubUP 应用与已登记的 DSH 插件**。
+- 图形化编辑仅限 UTF-8 文本文件（约 1MB 以内）；仓库设置、删除仓库、管理 Releases 等需要令牌具备相应权限（例如 Administration 写权限 / `delete_repo`），权限不足时会如实拒绝。
+
 ## 0.1.0 — 2026-12-27
 
 首个版本。

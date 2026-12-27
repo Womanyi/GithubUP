@@ -2,6 +2,19 @@
 
 本项目每次发布都记录在这里。安装包内的 docs 文件夹带一份副本。
 
+## 0.2.0 — 2026-12-27
+
+### 新增
+- **仓库页**：访问指定仓库并浏览分支、目录与文件；图形化新建、编辑、删除 UTF-8 文本文件，每次保存/删除生成一次提交，可填写提交说明；SHA 冲突保护、未保存提醒、二进制与超过 1MB 文件只读；可修改仓库描述/主页/可见性/归档，并可输入完整仓库名确认后永久删除仓库。
+- **Releases 页**：列出 Releases 与附件；创建、修改（tag/标题/正文/草稿/预发布）、确认删除 Release（保留 git tag）与删除附件；「上传附件到此 Release →」带入发布附件模式上传文件与文件夹 zip。
+- **DSH 插件 0.2.0**：`github_up` 新增 action `repo.get/repo.update/repo.delete/file.read/file.write/file.delete/branch.create/branch.delete/release.list/release.create/release.update/release.delete/release.delete_asset`；删除类需要 `confirm=true`；upload/quick/sync/release 保持兼容。
+- 回环新增 `POST /v1/ops`（需要配对口令）。
+- 自动化测试 28 项全部通过；测试仅使用临时目录、Fake API 与模拟 HTTP，不触碰已安装的 GithubUP 应用与 DSH 插件。
+
+### 说明
+- 只输出框架依赖版（不含自包含 .NET 运行时）；目标电脑需 .NET 8 Desktop Runtime（x64）。
+- 修改/删除仓库与 Releases 需要相应令牌权限；权限不足时原样提示 GitHub 原因。
+
 ## 0.1.0 — 2026-12-27
 
 首个版本。

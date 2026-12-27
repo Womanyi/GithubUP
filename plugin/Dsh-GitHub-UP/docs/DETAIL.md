@@ -20,6 +20,30 @@
 
 调用即上传，不再二次确认。返回内容只有结果摘要、链接、路径数量与忽略数量；失败时附带已脱敏的日志尾部与原因。
 
+## 0.2.0：仓库、文件、分支与 Release 操作
+
+工具 `github_up` 新增可选参数 `action`（省略或 `upload` 时行为与旧版一致，按 `mode` 上传）。其余操作也由本机 GithubUP 执行，不额外需要令牌：
+
+| action | 关键参数 | 作用 |
+| --- | --- | --- |
+| `repo.get` | `owner`、`repo`、可选 `branch` | 访问仓库，返回仓库信息、分支列表、当前分支与文件树 |
+| `repo.update` | `description`、`homepage`、`visibility`（public/private）、`archived` 中任意若干项 | 修改仓库设置 |
+| `repo.delete` | 必须 `confirm=true` | 永久删除整个仓库（不可恢复） |
+| `file.read` | `path`、可选 `branch` | 读取文件；文本返回 `file.text`、`file.sha`、`file.size`、可编辑状态；二进制/超大文件只返回原因 |
+| `file.write` | `path`、`content`、可选 `branch`/`message`/`sha` | 新建（省略 `sha`）或更新（必须传当前 `sha`）UTF-8 文本文件；每次生成一次提交 |
+| `file.delete` | `path`、`sha`、可选 `branch`/`message` | 删除文件并生成一次提交 |
+| `branch.create` | `branch`、可选 `from`（默认仓库默认分支） | 从现有分支最新提交创建新分支 |
+| `branch.delete` | `branch` | 删除非默认分支 |
+| `release.list` | — | 列出 Releases 与附件编号/大小 |
+| `release.create` | `tag`、可选 `name`/`body`/`draft`/`prerelease` | 新建 Release |
+| `release.update` | `releaseId` + 要改的 `tag`/`name`/`body`/`draft`/`prerelease` | 修改 Release |
+| `release.delete` | `releaseId` 且 `confirm=true` | 删除 Release（不会删除 git tag） |
+| `release.delete_asset` | `assetId` 且 `confirm=true` | 删除单个 Release 附件 |
+
+上传 Release 附件继续用 `mode=release`（文件夹先打成一个 zip，同名附件自动改名）。
+
+注意：修改仓库可见性/归档、删除仓库、管理 Releases 等需要令牌具备相应权限（如 Administration 写权限、`delete_repo`）；权限不足会返回 GitHub 的原因。图形编辑只支持 UTF-8 文本且约 1MB 以内；删除仓库、删除 Release、删除附件必须显式传 `confirm=true`。
+
 ## 边界
 
 - **不保存 GitHub Token。** 令牌只在 GithubUP 里，用 Windows DPAPI 保护；插件的配置、工具参数与会话里都不会出现它。

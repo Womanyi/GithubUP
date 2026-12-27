@@ -54,6 +54,33 @@ public sealed class LoopbackTaskDto
     }
 }
 
+/// <summary>/v1/ops 的请求体：仓库、文件、分支与 Release 管理（DSH 插件与脚本使用）。</summary>
+public sealed class GitOperationRequest
+{
+    public string? Action { get; set; }
+    public string? AccountId { get; set; }
+    public string? Owner { get; set; }
+    public string? Repo { get; set; }
+    public string? Branch { get; set; }
+    public string? From { get; set; }
+    public string? Path { get; set; }
+    public string? Content { get; set; }
+    public string? Sha { get; set; }
+    public string? Message { get; set; }
+    public string? Tag { get; set; }
+    public string? Name { get; set; }
+    public string? Body { get; set; }
+    public string? Description { get; set; }
+    public string? Homepage { get; set; }
+    public string? Visibility { get; set; }
+    public long? ReleaseId { get; set; }
+    public long? AssetId { get; set; }
+    public bool? Draft { get; set; }
+    public bool? Prerelease { get; set; }
+    public bool? Archived { get; set; }
+    public bool? Confirm { get; set; }
+}
+
 /// <summary>
 /// 供 DSH 扩展调用的本机回环 HTTP 服务：只监听 127.0.0.1，除 /health 外都要配对口令。
 /// 自己解析最小 HTTP/1.1，不依赖 HTTP.sys 的 URL ACL，非管理员也能监听。
@@ -65,12 +92,14 @@ public sealed class LoopbackServer : IAsyncDisposable
     private readonly LogService _log;
     private readonly SettingsService _settings;
     private readonly TaskRunOptions? _taskOptions;
+    private readonly RepositoryService _repositories;
+    private readonly GitHubAdminService _admin;
     private string _secret;
     private TcpListener? _listener;
     private CancellationTokenSource? _cts;
     private Task? _acceptLoop;
 
-    public LoopbackServer(TaskManager tasks, AccountService accounts, LogService log, SettingsService settings, string secret, TaskRunOptions? taskOptions = null)
+    public LoopbackServer(TaskManager tasks, AccountService accounts, LogService log, SettingsService settings, string secret, TaskRunOptions? taskOptions = null, RepositoryService? repositories = null, GitHubAdminService? admin = null)
     {
         if (string.IsNullOrWhiteSpace(secret))
         {
@@ -83,6 +112,8 @@ public sealed class LoopbackServer : IAsyncDisposable
         _settings = settings;
         _secret = secret;
         _taskOptions = taskOptions;
+        _repositories = repositories ?? new RepositoryService(accounts, settings);
+        _admin = admin ?? new GitHubAdminService(accounts, settings);
     }
 
     public int Port { get; private set; }
@@ -302,6 +333,14 @@ public sealed class LoopbackServer : IAsyncDisposable
                 return (202, Json(new { ok = true, taskId = snapshot.Id, status = StatusText(snapshot.Status) }));
             }
 
+            if (request.Method == "POST" && path == "/v1/ops")
+            {
+                var op = Deserialize<GitOperationRequest>(request.Body);
+                var result = await DispatchOperationAsync(op, ct).ConfigureAwait(false);
+                _log.Info($"回环接口执行操作：{op.Action}");
+                return (200, Json(result));
+            }
+
             if (path.StartsWith("/v1/tasks/", StringComparison.Ordinal))
             {
                 var rest = path["/v1/tasks/".Length..];
@@ -360,7 +399,7 @@ public sealed class LoopbackServer : IAsyncDisposable
         {
             var status = ex.Code switch
             {
-                "busy" => 409,
+                "busy" or "conflict" or "branch_exists" or "release_exists" => 409,
                 "permission" => 403,
                 "not_found" or "repo_not_found" => 404,
                 "account_error" or "internal" => 500,
@@ -383,6 +422,192 @@ public sealed class LoopbackServer : IAsyncDisposable
             return (500, Error("internal", "本机服务内部错误，请查看 GithubUP 的日志。"));
         }
     }
+
+    private async Task<Dictionary<string, object?>> DispatchOperationAsync(GitOperationRequest op, CancellationToken ct)
+    {
+        var action = (op.Action ?? string.Empty).Trim().ToLowerInvariant();
+        var owner = (op.Owner ?? string.Empty).Trim();
+        var repo = (op.Repo ?? string.Empty).Trim();
+        var branch = string.IsNullOrWhiteSpace(op.Branch) ? null : op.Branch.Trim();
+
+        static Dictionary<string, object?> Ok(string act, string message) => new() { ["ok"] = true, ["action"] = act, ["message"] = message };
+
+        switch (action)
+        {
+            case "repo.get":
+            {
+                var session = await _repositories.OpenAsync(op.AccountId, owner, repo, branch, ct).ConfigureAwait(false);
+                var res = Ok(action, $"已访问仓库 {session.Repo.FullName}（分支 {session.Branch}，{session.Files.Count} 个文件）。");
+                res["accountId"] = session.AccountId;
+                res["repository"] = RepoDto(session.Repo);
+                res["branch"] = session.Branch;
+                res["branches"] = session.Branches.Select(BranchDto).ToList();
+                res["files"] = session.Files.Take(2000).Select(f => new Dictionary<string, object?> { ["path"] = f.Path, ["size"] = f.Size, ["sha"] = f.Sha }).ToList();
+                res["truncated"] = session.Truncated || session.Files.Count > 2000;
+                res["empty"] = session.IsEmpty;
+                return res;
+            }
+            case "repo.update":
+            {
+                bool? isPrivate = null;
+                var visibility = (op.Visibility ?? string.Empty).Trim().ToLowerInvariant();
+                if (visibility is "private" or "true") isPrivate = true;
+                else if (visibility is "public" or "false") isPrivate = false;
+                else if (visibility.Length > 0) throw new UploadException("invalid_args", "visibility 只能是 public 或 private。");
+                var updated = await _admin.UpdateRepoSettingsAsync(op.AccountId, owner, repo, op.Description, isPrivate, op.Homepage, op.Archived, ct).ConfigureAwait(false);
+                var res = Ok(action, $"已更新仓库 {updated.FullName} 的设置。");
+                res["repository"] = RepoDto(updated);
+                return res;
+            }
+            case "repo.delete":
+            {
+                if (op.Confirm != true) throw new UploadException("confirmation_required", "删除仓库不可恢复，需要显式传入 confirm=true 确认。");
+                await _admin.DeleteRepoAsync(op.AccountId, owner, repo, ct).ConfigureAwait(false);
+                var res = Ok(action, $"已删除仓库 {owner}/{repo}。");
+                res["deleted"] = owner + "/" + repo;
+                return res;
+            }
+            case "file.read":
+            {
+                var session = await _repositories.OpenAsync(op.AccountId, owner, repo, branch, ct).ConfigureAwait(false);
+                var file = await _repositories.ReadFileAsync(session, op.Path ?? string.Empty, ct).ConfigureAwait(false);
+                var res = Ok(action, file.Editable ? $"已读取 {file.Path}（{TaskManager.FormatBytes(file.Size)}，分支 {session.Branch}，SHA {file.Sha}）。" : (file.ReadOnlyReason ?? "只读文件。"));
+                res["branch"] = session.Branch;
+                res["file"] = new Dictionary<string, object?>
+                {
+                    ["path"] = file.Path,
+                    ["sha"] = file.Sha,
+                    ["size"] = file.Size,
+                    ["text"] = file.Editable ? file.Text : null,
+                    ["editable"] = file.Editable,
+                    ["binary"] = file.IsBinary,
+                    ["tooLarge"] = file.IsTooLarge,
+                    ["readOnlyReason"] = file.ReadOnlyReason,
+                    ["htmlUrl"] = file.HtmlUrl,
+                };
+                return res;
+            }
+            case "file.write":
+            {
+                var session = await _repositories.OpenAsync(op.AccountId, owner, repo, branch, ct).ConfigureAwait(false);
+                var outcome = await _repositories.SaveFileAsync(session, op.Path ?? string.Empty, op.Content ?? string.Empty, string.IsNullOrWhiteSpace(op.Sha) ? null : op.Sha.Trim(), op.Message, ct).ConfigureAwait(false);
+                var res = Ok(action, $"已{(outcome.Action == "created" ? "创建" : "更新")} {outcome.Path}（分支 {session.Branch}），提交 {Short(outcome.CommitSha)}。");
+                res["branch"] = session.Branch;
+                res["commit"] = CommitDto(outcome);
+                return res;
+            }
+            case "file.delete":
+            {
+                var session = await _repositories.OpenAsync(op.AccountId, owner, repo, branch, ct).ConfigureAwait(false);
+                var outcome = await _repositories.DeleteFileAsync(session, op.Path ?? string.Empty, op.Sha ?? string.Empty, op.Message, ct).ConfigureAwait(false);
+                var res = Ok(action, $"已删除 {outcome.Path}（分支 {session.Branch}），提交 {Short(outcome.CommitSha)}。");
+                res["branch"] = session.Branch;
+                res["commit"] = CommitDto(outcome);
+                return res;
+            }
+            case "branch.create":
+            {
+                var created = await _admin.CreateBranchAsync(op.AccountId, owner, repo, op.Branch ?? string.Empty, op.From, ct).ConfigureAwait(false);
+                var res = Ok(action, $"已创建分支 {created.Name}。");
+                res["newBranch"] = BranchDto(created);
+                return res;
+            }
+            case "branch.delete":
+            {
+                await _admin.DeleteBranchAsync(op.AccountId, owner, repo, op.Branch ?? string.Empty, ct).ConfigureAwait(false);
+                var res = Ok(action, $"已删除分支 {op.Branch}。");
+                res["deleted"] = op.Branch;
+                return res;
+            }
+            case "release.list":
+            {
+                var releases = await _admin.ListReleasesAsync(op.AccountId, owner, repo, ct).ConfigureAwait(false);
+                var res = Ok(action, $"仓库 {owner}/{repo} 共有 {releases.Count} 个 Release。");
+                res["releases"] = releases.Select(ReleaseDto).ToList();
+                return res;
+            }
+            case "release.create":
+            {
+                var created = await _admin.CreateReleaseAsync(op.AccountId, owner, repo, op.Tag ?? string.Empty, op.Name, op.Body, op.Draft ?? false, op.Prerelease ?? false, ct).ConfigureAwait(false);
+                var res = Ok(action, $"已创建 Release {created.TagName}（id={created.Id}）。");
+                res["release"] = ReleaseDto(created);
+                return res;
+            }
+            case "release.update":
+            {
+                if (op.ReleaseId is null) throw new UploadException("invalid_args", "release.update 需要 releaseId；可先调用 release.list 查看。");
+                var updated = await _admin.UpdateReleaseAsync(op.AccountId, owner, repo, op.ReleaseId.Value, op.Tag, op.Name, op.Body, op.Draft, op.Prerelease, ct).ConfigureAwait(false);
+                var res = Ok(action, $"已修改 Release {updated.TagName}（id={updated.Id}）。");
+                res["release"] = ReleaseDto(updated);
+                return res;
+            }
+            case "release.delete":
+            {
+                if (op.ReleaseId is null) throw new UploadException("invalid_args", "release.delete 需要 releaseId；可先调用 release.list 查看。");
+                if (op.Confirm != true) throw new UploadException("confirmation_required", "删除 Release 需要显式传入 confirm=true 确认（不会自动删除 git tag）。");
+                await _admin.DeleteReleaseAsync(op.AccountId, owner, repo, op.ReleaseId.Value, ct).ConfigureAwait(false);
+                var res = Ok(action, $"已删除 Release id={op.ReleaseId.Value}（对应的 git tag 仍保留）。");
+                res["deleted"] = "release:" + op.ReleaseId.Value;
+                res["releaseId"] = op.ReleaseId.Value;
+                return res;
+            }
+            case "release.delete_asset":
+            {
+                if (op.AssetId is null) throw new UploadException("invalid_args", "release.delete_asset 需要 assetId；可先调用 release.list 查看附件编号。");
+                if (op.Confirm != true) throw new UploadException("confirmation_required", "删除 Release 附件需要显式传入 confirm=true 确认。");
+                await _admin.DeleteReleaseAssetAsync(op.AccountId, owner, repo, op.AssetId.Value, ct).ConfigureAwait(false);
+                var res = Ok(action, $"已删除 Release 附件 id={op.AssetId.Value}。");
+                res["deleted"] = "asset:" + op.AssetId.Value;
+                res["assetId"] = op.AssetId.Value;
+                return res;
+            }
+            default:
+                throw new UploadException("invalid_args", "未知的 action：" + (op.Action ?? "(空)") + "。可用：repo.get、repo.update、repo.delete、file.read、file.write、file.delete、branch.create、branch.delete、release.list、release.create、release.update、release.delete、release.delete_asset。");
+        }
+    }
+
+    private static string Short(string? sha) => string.IsNullOrEmpty(sha) ? string.Empty : sha.Length <= 7 ? sha : sha[..7];
+
+    private static Dictionary<string, object?> RepoDto(GitHubRepo r) => new()
+    {
+        ["fullName"] = r.FullName,
+        ["name"] = r.Name,
+        ["owner"] = r.Owner?.Login,
+        ["description"] = r.Description,
+        ["private"] = r.Private,
+        ["visibility"] = r.Private ? "private" : "public",
+        ["defaultBranch"] = r.DefaultBranch,
+        ["htmlUrl"] = r.HtmlUrl,
+    };
+
+    private static Dictionary<string, object?> BranchDto(GitHubBranch b) => new()
+    {
+        ["name"] = b.Name,
+        ["sha"] = b.Commit?.Sha,
+    };
+
+    private static Dictionary<string, object?> CommitDto(FileCommitOutcome o) => new()
+    {
+        ["action"] = o.Action,
+        ["path"] = o.Path,
+        ["contentSha"] = o.ContentSha,
+        ["commitSha"] = o.CommitSha,
+        ["commitUrl"] = o.CommitHtmlUrl,
+    };
+
+    private static Dictionary<string, object?> ReleaseDto(GitHubRelease r) => new()
+    {
+        ["id"] = r.Id,
+        ["tagName"] = r.TagName,
+        ["name"] = r.Name,
+        ["body"] = r.Body,
+        ["draft"] = r.Draft,
+        ["prerelease"] = r.Prerelease,
+        ["htmlUrl"] = r.HtmlUrl,
+        ["createdAt"] = r.CreatedAt,
+        ["publishedAt"] = r.PublishedAt,
+        ["assets"] = (r.Assets ?? new List<GitHubAsset>()).Select(a => new Dictionary<string, object?> { ["id"] = a.Id, ["name"] = a.Name, ["size"] = a.Size }).ToList(),
+    };
 
     private object BuildPlanResponse(TaskRequest task)
     {

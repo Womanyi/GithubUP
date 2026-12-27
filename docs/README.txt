@@ -1,4 +1,4 @@
-GithubUP · 使用说明（0.1.0）
+GithubUP · 使用说明（0.2.0）
 
 开发者：ManYi（LuLu）　邮箱：womanyi2023@outlook.com　许可证：GPL-3.0-or-later
 
@@ -36,6 +36,24 @@ GithubUP · 使用说明（0.1.0）
 · 疑似密钥文件名（id_rsa、id_dsa、id_ecdsa、id_ed25519、*.pem、*.key、*.p12、*.pfx、*.ppk、*.jks、*.keystore、.env）：界面开始上传前再次询问，默认不上传；通过 DSH 扩展调用时直接拒绝。
 · GithubUP 自己的数据目录不能被选为上传内容；若选择的上层文件夹包含它，会自动排除。
 
+三之二、仓库页（访问指定仓库与图形化编辑）
+· 在左侧点击「仓库」，选择账号并填写所有者、仓库名与分支（留空用默认分支，也可从下拉列表切换分支），点击「访问仓库」。
+  上方会显示仓库可见性、描述、默认分支与文件数量；左侧列出当前文件夹，点击目录进入、点「上一级」返回、点文件在右侧打开。
+· 图形化编辑：点击「新建文件」会进入新文件编辑（路径可用 / 创建子目录）；已有 UTF-8 文本文件可直接修改；
+  点击「保存并提交」或「删除文件」会通过 GitHub Contents API 生成一次提交，可填写提交说明（留空使用默认说明）。
+  更新已有文件会携带它当前的 SHA；若远程在你编辑期间被他人修改，保存会因 SHA 不匹配而失败并提示刷新，不会悄悄覆盖。
+  有未保存修改时切换文件/分支/新建/刷新会先询问；「放弃修改」可撤销未保存改动；「删除文件」需要确认。
+  二进制文件、非 UTF-8 文本或超过约 1MB 的文件只读显示原因，不能在此编辑（可点击「在浏览器打开」查看或下载；删除仍可用）。
+· 「仓库设置与删除…」可修改仓库描述、主页、公开/私人可见性与归档状态；永久删除仓库需要在弹窗中输入完整仓库名（owner/repo）并再次确认。
+  修改可见性、删除仓库等需要令牌具备 Administration 写权限（经典令牌通常需要 repo 范围，删除仓库通常还需 delete_repo 范围）；权限不足时会明确提示，不会绕过 GitHub 限制。
+
+三之三、Releases 页（查看、修改、删除与上传附件）
+· 在左侧点击「Releases」，填写账号、所有者与仓库名后点击「加载 Releases」，左侧列出该仓库的 Release（含草稿/预发布标记与附件数量）。
+· 点击某个 Release 可在右侧修改 tag、标题、正文（Markdown）、草稿与预发布标记并保存；「新建 Release」可创建新的 Release。
+· 「删除 Release」会移除该 Release 及其附件记录（不删除 git tag）；在附件列表中可逐个「删除」附件；删除操作都需确认。
+· 上传附件：先选中一个已有的 Release，点击「上传附件到此 Release →」，程序会跳到「上传」页的「发布附件」模式并填入仓库与 tag；
+  选择文件/文件夹后点击「开始上传」即可。上传文件走与「发布附件」完全相同的流程（文件夹自动打成一个 zip、同名附件询问覆盖或自动改名等）。
+
 四、数据存放在哪
 程序文件：安装目录（默认 %LocalAppData%\Programs\GithubUP），绿色版为解压目录。
 本机数据：%AppData%\GithubUP\
@@ -50,9 +68,13 @@ GithubUP · 使用说明（0.1.0）
 卸载时会连同 %AppData%\GithubUP 一起删除。卸载不会删除你的项目文件夹、你系统上原有的 Git、已上传到 GitHub 的内容或共享运行库文件夹。
 绿色版：在「关于与协议」页可以删除本机账号数据并打开绿色目录，再手工删除解压目录。
 
-五、连接 DeepSeek Harness（可选扩展 Dsh-GitHub-UP）
+五、连接 DeepSeek Harness（可选扩展 Dsh-GitHub-UP 0.2.0）
 安装 GithubUP 时不会启用扩展。要启用，请打开 GithubUP →「连接」页 →「启用扩展」。
-启用后请新开一个 DeepSeek Harness 会话，即可使用工具 github_up。它调用即上传，不再二次确认，默认新建公开仓库，只有显式指定 private 才是私人。
+启用后请新开一个 DeepSeek Harness 会话，即可使用工具 github_up。它调用即执行，不再二次确认，默认新建公开仓库，只有显式指定 private 才是私人。
+除原有的 mode=quick/sync/release 上传外，0.2.0 还支持通过 action 访问/修改/删除仓库、读写删文件、管理分支与 Releases：
+  repo.get、repo.update、repo.delete(confirm=true)、file.read、file.write、file.delete、branch.create、branch.delete、
+  release.list、release.create、release.update、release.delete(confirm=true)、release.delete_asset(confirm=true)。
+所有操作都由本机 GithubUP 执行，权限不足时会返回 GitHub 的原因；删除仓库/Release/附件必须显式传 confirm=true。
 扩展不保存、不读取 GitHub Token，也不自己执行 git 或调用 GitHub API；所有上传由本机 GithubUP 执行。
 详细说明见「连接」页与扩展文件夹里的 docs\DETAIL.md。
 

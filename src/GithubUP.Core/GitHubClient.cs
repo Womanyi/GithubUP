@@ -20,6 +20,9 @@ public sealed class GitHubRepo
     [JsonPropertyName("name")] public string Name { get; set; } = string.Empty;
     [JsonPropertyName("full_name")] public string FullName { get; set; } = string.Empty;
     [JsonPropertyName("html_url")] public string HtmlUrl { get; set; } = string.Empty;
+    [JsonPropertyName("description")] public string? Description { get; set; }
+    [JsonPropertyName("homepage")] public string? Homepage { get; set; }
+    [JsonPropertyName("archived")] public bool Archived { get; set; }
     [JsonPropertyName("private")] public bool Private { get; set; }
     [JsonPropertyName("default_branch")] public string DefaultBranch { get; set; } = "main";
     [JsonPropertyName("owner")] public GitHubOwner? Owner { get; set; }
@@ -39,6 +42,13 @@ public sealed class GitHubRelease
     [JsonPropertyName("html_url")] public string HtmlUrl { get; set; } = string.Empty;
     [JsonPropertyName("upload_url")] public string UploadUrl { get; set; } = string.Empty;
     [JsonPropertyName("assets_url")] public string AssetsUrl { get; set; } = string.Empty;
+    [JsonPropertyName("body")] public string? Body { get; set; }
+    [JsonPropertyName("draft")] public bool Draft { get; set; }
+    [JsonPropertyName("prerelease")] public bool Prerelease { get; set; }
+    [JsonPropertyName("target_commitish")] public string? TargetCommitish { get; set; }
+    [JsonPropertyName("created_at")] public DateTimeOffset? CreatedAt { get; set; }
+    [JsonPropertyName("published_at")] public DateTimeOffset? PublishedAt { get; set; }
+    [JsonPropertyName("assets")] public List<GitHubAsset> Assets { get; set; } = new();
 }
 
 public sealed class GitHubAsset
@@ -47,6 +57,80 @@ public sealed class GitHubAsset
     [JsonPropertyName("name")] public string Name { get; set; } = string.Empty;
     [JsonPropertyName("size")] public long Size { get; set; }
     [JsonPropertyName("browser_download_url")] public string? BrowserDownloadUrl { get; set; }
+}
+
+public sealed class GitHubBranchCommit
+{
+    [JsonPropertyName("sha")] public string Sha { get; set; } = string.Empty;
+}
+
+public sealed class GitHubBranch
+{
+    [JsonPropertyName("name")] public string Name { get; set; } = string.Empty;
+    [JsonPropertyName("commit")] public GitHubBranchCommit? Commit { get; set; }
+}
+
+public sealed class GitHubTreeEntry
+{
+    [JsonPropertyName("path")] public string Path { get; set; } = string.Empty;
+    [JsonPropertyName("mode")] public string Mode { get; set; } = string.Empty;
+    [JsonPropertyName("type")] public string Type { get; set; } = string.Empty;
+    [JsonPropertyName("sha")] public string Sha { get; set; } = string.Empty;
+    [JsonPropertyName("size")] public long Size { get; set; }
+}
+
+public sealed class GitHubTree
+{
+    [JsonPropertyName("sha")] public string Sha { get; set; } = string.Empty;
+    [JsonPropertyName("truncated")] public bool Truncated { get; set; }
+    [JsonPropertyName("tree")] public List<GitHubTreeEntry> Tree { get; set; } = new();
+}
+
+public sealed class GitHubContentFile
+{
+    [JsonPropertyName("name")] public string Name { get; set; } = string.Empty;
+    [JsonPropertyName("path")] public string Path { get; set; } = string.Empty;
+    [JsonPropertyName("sha")] public string Sha { get; set; } = string.Empty;
+    [JsonPropertyName("size")] public long Size { get; set; }
+    [JsonPropertyName("encoding")] public string? Encoding { get; set; }
+    [JsonPropertyName("content")] public string? Content { get; set; }
+    [JsonPropertyName("type")] public string Type { get; set; } = string.Empty;
+    [JsonPropertyName("download_url")] public string? DownloadUrl { get; set; }
+    [JsonPropertyName("html_url")] public string? HtmlUrl { get; set; }
+}
+
+public sealed class GitHubFileCommit
+{
+    public string Action { get; set; } = string.Empty;
+    public string Path { get; set; } = string.Empty;
+    public string ContentSha { get; set; } = string.Empty;
+    public string CommitSha { get; set; } = string.Empty;
+    public string? CommitHtmlUrl { get; set; }
+}
+
+/// <summary>仓库浏览与图形化编辑所需的只读/写入接口（Contents 与 Git Trees）。</summary>
+public interface IGitHubRepositoryApi
+{
+    Task<GitHubRepo?> GetRepoAsync(string token, string owner, string repo, CancellationToken ct);
+    Task<List<GitHubBranch>> GetBranchesAsync(string token, string owner, string repo, CancellationToken ct);
+    Task<GitHubTree> GetTreeAsync(string token, string owner, string repo, string treeShaOrRef, bool recursive, CancellationToken ct);
+    Task<GitHubContentFile?> GetFileAsync(string token, string owner, string repo, string path, string gitRef, CancellationToken ct);
+    Task<GitHubFileCommit> PutFileAsync(string token, string owner, string repo, string path, string base64Content, string message, string branch, string? existingSha, string authorName, string authorEmail, CancellationToken ct);
+    Task<GitHubFileCommit> DeleteFileAsync(string token, string owner, string repo, string path, string sha, string message, string branch, string authorName, string authorEmail, CancellationToken ct);
+}
+
+/// <summary>仓库设置、分支与 Release 管理所需的扩展接口。</summary>
+public interface IGitHubAdminApi : IGitHubRepositoryApi
+{
+    Task<GitHubRepo> UpdateRepoAsync(string token, string owner, string repo, IDictionary<string, object?> fields, CancellationToken ct);
+    Task DeleteRepoAsync(string token, string owner, string repo, CancellationToken ct);
+    Task<GitHubBranch> CreateBranchAsync(string token, string owner, string repo, string branchName, string fromSha, CancellationToken ct);
+    Task DeleteBranchAsync(string token, string owner, string repo, string branchName, CancellationToken ct);
+    Task<List<GitHubRelease>> ListReleasesAsync(string token, string owner, string repo, CancellationToken ct);
+    Task<GitHubRelease> CreateReleaseAsync(string token, string owner, string repo, string tag, string name, string body, bool draft, bool prerelease, CancellationToken ct);
+    Task<GitHubRelease> UpdateReleaseAsync(string token, string owner, string repo, long releaseId, IDictionary<string, object?> fields, CancellationToken ct);
+    Task DeleteReleaseAsync(string token, string owner, string repo, long releaseId, CancellationToken ct);
+    Task DeleteReleaseAssetAsync(string token, string owner, string repo, long assetId, CancellationToken ct);
 }
 
 public interface IGitHubApi
@@ -64,7 +148,7 @@ public interface IGitHubApi
 }
 
 /// <summary>GitHub REST 客户端：建仓库、查分支、Release 与分块流式上传。日志里绝不出现令牌。</summary>
-public sealed class GitHubClient : IGitHubApi, IDisposable
+public sealed class GitHubClient : IGitHubApi, IGitHubRepositoryApi, IGitHubAdminApi, IDisposable
 {
     private readonly HttpClient _http;
     private readonly string _apiBase;
@@ -189,6 +273,208 @@ public sealed class GitHubClient : IGitHubApi, IDisposable
     {
         var (status, _) = await SendJsonAllowAsync(HttpMethod.Get, $"/repos/{E(owner)}/{E(repo)}/branches/{Uri.EscapeDataString(branch)}", token, null, ct, HttpStatusCode.OK, HttpStatusCode.NotFound).ConfigureAwait(false);
         return status == HttpStatusCode.OK;
+    }
+
+    public async Task<List<GitHubBranch>> GetBranchesAsync(string token, string owner, string repo, CancellationToken ct)
+    {
+        var all = new List<GitHubBranch>();
+        for (var page = 1; page <= 10; page++)
+        {
+            using var doc = await SendJsonAsync(HttpMethod.Get, $"/repos/{E(owner)}/{E(repo)}/branches?per_page=100&page={page}", token, null, ct, HttpStatusCode.OK).ConfigureAwait(false);
+            var items = doc.RootElement.Deserialize<List<GitHubBranch>>(JsonOpts) ?? new List<GitHubBranch>();
+            all.AddRange(items);
+            if (items.Count < 100)
+            {
+                break;
+            }
+        }
+
+        return all;
+    }
+
+    public async Task<GitHubTree> GetTreeAsync(string token, string owner, string repo, string treeShaOrRef, bool recursive, CancellationToken ct)
+    {
+        var path = $"/repos/{E(owner)}/{E(repo)}/git/trees/{Uri.EscapeDataString(treeShaOrRef)}" + (recursive ? "?recursive=1" : string.Empty);
+        using var doc = await SendJsonAsync(HttpMethod.Get, path, token, null, ct, HttpStatusCode.OK).ConfigureAwait(false);
+        return doc.RootElement.Deserialize<GitHubTree>(JsonOpts) ?? throw new UploadException("api", "GitHub 返回了无法解析的目录树。");
+    }
+
+    public async Task<GitHubContentFile?> GetFileAsync(string token, string owner, string repo, string path, string gitRef, CancellationToken ct)
+    {
+        var url = $"/repos/{E(owner)}/{E(repo)}/contents/{EncodeRepoPath(path)}?ref={Uri.EscapeDataString(gitRef)}";
+        var (status, doc) = await SendJsonAllowAsync(HttpMethod.Get, url, token, null, ct, HttpStatusCode.OK, HttpStatusCode.NotFound).ConfigureAwait(false);
+        using (doc)
+        {
+            if (status == HttpStatusCode.NotFound || doc is null)
+            {
+                return null;
+            }
+
+            if (doc.RootElement.ValueKind == JsonValueKind.Array)
+            {
+                throw new UploadException("not_a_file", "该路径是一个目录，不是可以打开的文件。");
+            }
+
+            return doc.RootElement.Deserialize<GitHubContentFile>(JsonOpts);
+        }
+    }
+
+    public async Task<GitHubFileCommit> PutFileAsync(string token, string owner, string repo, string path, string base64Content, string message, string branch, string? existingSha, string authorName, string authorEmail, CancellationToken ct)
+    {
+        var identity = new Dictionary<string, string> { ["name"] = authorName, ["email"] = authorEmail };
+        var body = new Dictionary<string, object?>
+        {
+            ["message"] = message,
+            ["content"] = base64Content,
+            ["branch"] = branch,
+            ["author"] = identity,
+            ["committer"] = identity,
+        };
+        if (existingSha is not null)
+        {
+            body["sha"] = existingSha;
+        }
+
+        var (status, doc) = await SendJsonAllowAsync(HttpMethod.Put, $"/repos/{E(owner)}/{E(repo)}/contents/{EncodeRepoPath(path)}", token, body, ct, HttpStatusCode.OK, HttpStatusCode.Created).ConfigureAwait(false);
+        using (doc)
+        {
+            return ParseFileCommit(doc, status == HttpStatusCode.Created ? "created" : "updated", path);
+        }
+    }
+
+    public async Task<GitHubFileCommit> DeleteFileAsync(string token, string owner, string repo, string path, string sha, string message, string branch, string authorName, string authorEmail, CancellationToken ct)
+    {
+        var identity = new Dictionary<string, string> { ["name"] = authorName, ["email"] = authorEmail };
+        var body = new Dictionary<string, object?>
+        {
+            ["message"] = message,
+            ["sha"] = sha,
+            ["branch"] = branch,
+            ["author"] = identity,
+            ["committer"] = identity,
+        };
+        var (status, doc) = await SendJsonAllowAsync(HttpMethod.Delete, $"/repos/{E(owner)}/{E(repo)}/contents/{EncodeRepoPath(path)}", token, body, ct, HttpStatusCode.OK).ConfigureAwait(false);
+        using (doc)
+        {
+            var commit = ParseFileCommit(doc, "deleted", path);
+            _ = status;
+            return commit;
+        }
+    }
+
+    private static GitHubFileCommit ParseFileCommit(JsonDocument? doc, string action, string path)
+    {
+        if (doc is null || doc.RootElement.ValueKind != JsonValueKind.Object)
+        {
+            throw new UploadException("api", "GitHub 没有返回提交结果。");
+        }
+
+        var root = doc.RootElement;
+        var contentSha = string.Empty;
+        if (root.TryGetProperty("content", out var content) && content.ValueKind == JsonValueKind.Object
+            && content.TryGetProperty("sha", out var contentShaElement))
+        {
+            contentSha = contentShaElement.GetString() ?? string.Empty;
+        }
+
+        var commitSha = string.Empty;
+        string? htmlUrl = null;
+        if (root.TryGetProperty("commit", out var commit) && commit.ValueKind == JsonValueKind.Object)
+        {
+            if (commit.TryGetProperty("sha", out var shaElement))
+            {
+                commitSha = shaElement.GetString() ?? string.Empty;
+            }
+
+            if (commit.TryGetProperty("html_url", out var htmlElement))
+            {
+                htmlUrl = htmlElement.GetString();
+            }
+        }
+
+        if (string.IsNullOrEmpty(commitSha))
+        {
+            throw new UploadException("api", "GitHub 没有返回新提交的编号，无法确认是否提交成功。");
+        }
+
+        return new GitHubFileCommit { Action = action, Path = path, ContentSha = contentSha, CommitSha = commitSha, CommitHtmlUrl = htmlUrl };
+    }
+
+    private static string EncodeRepoPath(string path) => string.Join("/", path.Split('/').Select(Uri.EscapeDataString));
+
+    // ───────────── 仓库设置、分支与 Release 管理（IGitHubAdminApi） ─────────────
+
+    public async Task<GitHubRepo> UpdateRepoAsync(string token, string owner, string repo, IDictionary<string, object?> fields, CancellationToken ct)
+    {
+        using var doc = await SendJsonAsync(new HttpMethod("PATCH"), $"/repos/{E(owner)}/{E(repo)}", token, fields, ct, HttpStatusCode.OK).ConfigureAwait(false);
+        return doc.RootElement.Deserialize<GitHubRepo>(JsonOpts) ?? throw new UploadException("api", "GitHub 返回了无法解析的仓库信息。");
+    }
+
+    public async Task DeleteRepoAsync(string token, string owner, string repo, CancellationToken ct)
+    {
+        await SendJsonAllowAsync(HttpMethod.Delete, $"/repos/{E(owner)}/{E(repo)}", token, null, ct, HttpStatusCode.NoContent).ConfigureAwait(false);
+    }
+
+    public async Task<GitHubBranch> CreateBranchAsync(string token, string owner, string repo, string branchName, string fromSha, CancellationToken ct)
+    {
+        var body = new Dictionary<string, object?> { ["ref"] = "refs/heads/" + branchName, ["sha"] = fromSha };
+        using var doc = await SendJsonAsync(HttpMethod.Post, $"/repos/{E(owner)}/{E(repo)}/git/refs", token, body, ct, HttpStatusCode.Created).ConfigureAwait(false);
+        var root = doc.RootElement;
+        var sha = string.Empty;
+        if (root.TryGetProperty("object", out var obj) && obj.ValueKind == JsonValueKind.Object && obj.TryGetProperty("sha", out var shaEl))
+        {
+            sha = shaEl.GetString() ?? string.Empty;
+        }
+
+        return new GitHubBranch { Name = branchName, Commit = new GitHubBranchCommit { Sha = string.IsNullOrEmpty(sha) ? fromSha : sha } };
+    }
+
+    public async Task DeleteBranchAsync(string token, string owner, string repo, string branchName, CancellationToken ct)
+    {
+        var encoded = string.Join("/", branchName.Split('/').Select(Uri.EscapeDataString));
+        await SendJsonAllowAsync(HttpMethod.Delete, $"/repos/{E(owner)}/{E(repo)}/git/refs/heads/{encoded}", token, null, ct, HttpStatusCode.NoContent).ConfigureAwait(false);
+    }
+
+    public async Task<List<GitHubRelease>> ListReleasesAsync(string token, string owner, string repo, CancellationToken ct)
+    {
+        var all = new List<GitHubRelease>();
+        for (var page = 1; page <= 20; page++)
+        {
+            using var doc = await SendJsonAsync(HttpMethod.Get, $"/repos/{E(owner)}/{E(repo)}/releases?per_page=100&page={page}", token, null, ct, HttpStatusCode.OK).ConfigureAwait(false);
+            var items = doc.RootElement.Deserialize<List<GitHubRelease>>(JsonOpts) ?? new List<GitHubRelease>();
+            all.AddRange(items);
+            if (items.Count < 100)
+            {
+                break;
+            }
+        }
+
+        return all;
+    }
+
+    public async Task<GitHubRelease> CreateReleaseAsync(string token, string owner, string repo, string tag, string name, string body, bool draft, bool prerelease, CancellationToken ct)
+    {
+        var payload = new Dictionary<string, object?>
+        {
+            ["tag_name"] = tag,
+            ["name"] = string.IsNullOrWhiteSpace(name) ? tag : name,
+            ["body"] = body ?? string.Empty,
+            ["draft"] = draft,
+            ["prerelease"] = prerelease,
+        };
+        using var doc = await SendJsonAsync(HttpMethod.Post, $"/repos/{E(owner)}/{E(repo)}/releases", token, payload, ct, HttpStatusCode.Created).ConfigureAwait(false);
+        return doc.RootElement.Deserialize<GitHubRelease>(JsonOpts) ?? throw new UploadException("api", "GitHub 返回了无法解析的 Release 信息。");
+    }
+
+    public async Task<GitHubRelease> UpdateReleaseAsync(string token, string owner, string repo, long releaseId, IDictionary<string, object?> fields, CancellationToken ct)
+    {
+        using var doc = await SendJsonAsync(new HttpMethod("PATCH"), $"/repos/{E(owner)}/{E(repo)}/releases/{releaseId}", token, fields, ct, HttpStatusCode.OK).ConfigureAwait(false);
+        return doc.RootElement.Deserialize<GitHubRelease>(JsonOpts) ?? throw new UploadException("api", "GitHub 返回了无法解析的 Release 信息。");
+    }
+
+    public async Task DeleteReleaseAsync(string token, string owner, string repo, long releaseId, CancellationToken ct)
+    {
+        await SendJsonAllowAsync(HttpMethod.Delete, $"/repos/{E(owner)}/{E(repo)}/releases/{releaseId}", token, null, ct, HttpStatusCode.NoContent).ConfigureAwait(false);
     }
 
     public async Task<GitHubRelease?> GetReleaseByTagAsync(string token, string owner, string repo, string tag, CancellationToken ct)
@@ -370,6 +656,11 @@ public sealed class GitHubClient : IGitHubApi, IDisposable
         if (status == HttpStatusCode.UnprocessableEntity)
         {
             return new UploadException("validation", "GitHub 拒绝了请求（422）：" + message + (string.IsNullOrEmpty(details) ? string.Empty : " " + details), raw);
+        }
+
+        if (status == HttpStatusCode.Conflict)
+        {
+            return new UploadException("conflict", "GitHub 返回冲突（409）：" + (string.IsNullOrEmpty(message) ? "目标可能已被其他人修改，请刷新后重试。" : message), raw);
         }
 
         if ((int)status == 429)

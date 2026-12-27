@@ -583,6 +583,36 @@ public partial class UploadPage : UserControl, INavigable
         }).Task;
     }
 
+    /// <summary>由 Releases 页调用：带入仓库与 tag，切换到「发布附件」模式，选择文件后即可上传到该 Release。</summary>
+    public void PrepareReleaseUpload(string owner, string repo, string tag, string? accountId)
+    {
+        if (AppHost.Tasks.IsBusy)
+        {
+            System.Windows.MessageBox.Show(Window.GetWindow(this), "已有上传任务在进行中，请等待它结束或先取消，再切换到发布附件。", "GithubUP", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+
+        _mode = UploadMode.Release;
+        ReleaseRadio.IsChecked = true;
+        _items.Clear();
+        _lastPlan = null;
+        OwnerBox.Text = owner;
+        RepoBox.Text = repo;
+        BranchBox.Text = tag;
+        if (!string.IsNullOrEmpty(accountId) && AccountCombo.ItemsSource is IEnumerable<AccountVm> vms)
+        {
+            var pick = vms.FirstOrDefault(v => v.Info.Id == accountId);
+            if (pick is not null)
+            {
+                AccountCombo.SelectedItem = pick;
+            }
+        }
+
+        UpdateModeUi();
+        RefreshPlan();
+        SetHint("已带入 Releases 页的仓库与 tag；请选择要上传的文件或文件夹，然后点击「开始上传」。", false);
+    }
+
     private void OnTaskStateChanged(TaskSnapshot snapshot)
     {
         Dispatcher.BeginInvoke(() =>

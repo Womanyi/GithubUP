@@ -4,7 +4,7 @@
 ; 安装器只为当前用户配置 Git 环境（用户 PATH 段 + GITHUBUP_GIT_PATH），卸载时只移除自己加入的部分。
 
 #define MyAppName "GithubUP"
-#define MyAppVersion "0.1.0"
+#define MyAppVersion "0.2.0"
 #define MyAppPublisher "ManYi（LuLu）"
 #define MyAppURL "https://github.com/Womanyi/GithubUP"
 #define MyAppExeName "GithubUP.exe"
@@ -12,7 +12,7 @@
   #define MyStageDir "..\pack\publish-fdd"
 #endif
 #ifndef MyOutputBase
-  #define MyOutputBase "GithubUP-0.1.0-win-x64-fdd-setup"
+  #define MyOutputBase "GithubUP-0.2.0-win-x64-fdd-setup"
 #endif
 
 [Setup]
@@ -27,7 +27,7 @@ AppUpdatesURL={#MyAppURL}/releases
 AppCopyright=Copyright (C) 2026 ManYi（LuLu）. GPL-3.0-or-later.
 VersionInfoCompany={#MyAppPublisher}
 VersionInfoDescription=GithubUP · GitHub 上传工具 安装程序（框架依赖版）
-VersionInfoVersion=0.1.0.0
+VersionInfoVersion=0.2.0.0
 VersionInfoProductName={#MyAppName}
 VersionInfoProductVersion={#MyAppVersion}
 VersionInfoProductTextVersion={#MyAppVersion}

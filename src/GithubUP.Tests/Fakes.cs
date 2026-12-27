@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Net;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using GithubUP.Core;
@@ -195,5 +196,360 @@ internal sealed class FakeGitHubApi : IGitHubApi
         UploadedBytes[assetName] = bytes;
         UploadedNames.Add(assetName);
         return Task.FromResult(asset);
+    }
+}
+
+/// <summary>内存版 GitHub 仓库/管理接口：供 RepositoryService、GitHubAdminService 与回环 /v1/ops 测试使用，不访问网络。</summary>
+internal sealed class FakeRepositoryApi : IGitHubAdminApi
+{
+    private sealed class FakeFile
+    {
+        public byte[] Bytes { get; set; } = Array.Empty<byte>();
+        public string Sha { get; set; } = string.Empty;
+    }
+
+    private sealed class RepoState
+    {
+        public GitHubRepo Repo { get; set; } = new();
+        public Dictionary<string, Dictionary<string, FakeFile>> Branches { get; } = new(StringComparer.Ordinal);
+        public Dictionary<string, string> BranchHeads { get; } = new(StringComparer.Ordinal);
+        public Dictionary<string, string> HeadBranch { get; } = new(StringComparer.Ordinal);
+        public List<GitHubRelease> Releases { get; } = new();
+    }
+
+    public sealed class CommitRecord
+    {
+        public string Owner { get; init; } = string.Empty;
+        public string Repo { get; init; } = string.Empty;
+        public string Branch { get; init; } = string.Empty;
+        public string Path { get; init; } = string.Empty;
+        public string Action { get; init; } = string.Empty;
+        public string Message { get; init; } = string.Empty;
+        public string AuthorName { get; init; } = string.Empty;
+        public string AuthorEmail { get; init; } = string.Empty;
+        public string CommitSha { get; init; } = string.Empty;
+    }
+
+    private readonly Dictionary<string, RepoState> _repos = new(StringComparer.OrdinalIgnoreCase);
+    private long _nextId = 9000;
+    public List<CommitRecord> Commits { get; } = new();
+    public List<string> Calls { get; } = new();
+    public bool FailUpdateWithPermission { get; set; }
+    public bool FailDeleteWithPermission { get; set; }
+
+    private static string Key(string owner, string repo) => owner + "/" + repo;
+    private static string Sha(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+
+    public GitHubRepo AddRepo(string owner, string repo, bool isPrivate = false, string defaultBranch = "main")
+    {
+        var state = new RepoState
+        {
+            Repo = new GitHubRepo { Id = ++_nextId, Name = repo, FullName = owner + "/" + repo, HtmlUrl = $"https://github.com/{owner}/{repo}", Private = isPrivate, DefaultBranch = defaultBranch, Owner = new GitHubOwner { Login = owner, Type = "User" } },
+        };
+        state.Branches[defaultBranch] = new Dictionary<string, FakeFile>(StringComparer.Ordinal);
+        state.BranchHeads[defaultBranch] = $"seed:{owner}/{repo}:{defaultBranch}";
+        state.HeadBranch[state.BranchHeads[defaultBranch]] = defaultBranch;
+        _repos[Key(owner, repo)] = state;
+        return state.Repo;
+    }
+
+    public void AddFile(string owner, string repo, string branch, string path, byte[] bytes)
+    {
+        var state = GetState(owner, repo);
+        if (!state.Branches.ContainsKey(branch))
+        {
+            throw new InvalidOperationException("fake branch missing: " + branch);
+        }
+
+        state.Branches[branch][path] = new FakeFile { Bytes = bytes, Sha = Sha(bytes) };
+        BumpHead(state, branch);
+    }
+
+    public void AddFile(string owner, string repo, string branch, string path, string text) => AddFile(owner, repo, branch, path, Encoding.UTF8.GetBytes(text));
+
+    public void AddBranch(string owner, string repo, string branch, string fromBranch)
+    {
+        var state = GetState(owner, repo);
+        state.Branches[branch] = state.Branches[fromBranch].ToDictionary(p => p.Key, p => new FakeFile { Bytes = p.Value.Bytes.ToArray(), Sha = p.Value.Sha }, StringComparer.Ordinal);
+        state.BranchHeads[branch] = $"seed:{owner}/{repo}:{branch}";
+        state.HeadBranch[state.BranchHeads[branch]] = branch;
+    }
+
+    public GitHubRelease AddRelease(string owner, string repo, string tag, string? name = null, string? body = null, bool draft = false, bool prerelease = false, params string[] assetNames)
+    {
+        var state = GetState(owner, repo);
+        var release = new GitHubRelease
+        {
+            Id = ++_nextId,
+            TagName = tag,
+            Name = name ?? tag,
+            Body = body ?? string.Empty,
+            HtmlUrl = $"https://github.com/{owner}/{repo}/releases/tag/{tag}",
+            Draft = draft,
+            Prerelease = prerelease,
+            CreatedAt = DateTimeOffset.Now,
+            Assets = assetNames.Select(n => new GitHubAsset { Id = ++_nextId, Name = n, Size = 1234 }).ToList(),
+        };
+        state.Releases.Add(release);
+        return release;
+    }
+
+    private RepoState GetState(string owner, string repo)
+    {
+        if (!_repos.TryGetValue(Key(owner, repo), out var state))
+        {
+            throw new UploadException("not_found", "Not Found");
+        }
+
+        return state;
+    }
+
+    private void BumpHead(RepoState state, string branch, string? oldHead = null)
+    {
+        var old = oldHead ?? state.BranchHeads[branch];
+        var next = "commit:" + Guid.NewGuid().ToString("N");
+        state.BranchHeads[branch] = next;
+        state.HeadBranch[next] = branch;
+        if (oldHead is null && state.HeadBranch.ContainsKey(old) && state.BranchHeads.All(p => p.Value != old || string.Equals(p.Key, branch, StringComparison.Ordinal)))
+        {
+            state.HeadBranch.Remove(old);
+        }
+    }
+
+    public Task<GitHubRepo?> GetRepoAsync(string token, string owner, string repo, CancellationToken ct)
+    {
+        Calls.Add("GetRepo");
+        _repos.TryGetValue(Key(owner, repo), out var state);
+        return Task.FromResult(state?.Repo);
+    }
+
+    public Task<List<GitHubBranch>> GetBranchesAsync(string token, string owner, string repo, CancellationToken ct)
+    {
+        Calls.Add("GetBranches");
+        var state = GetState(owner, repo);
+        var list = state.BranchHeads.Select(p => new GitHubBranch { Name = p.Key, Commit = new GitHubBranchCommit { Sha = p.Value } }).ToList();
+        return Task.FromResult(list);
+    }
+
+    public Task<GitHubTree> GetTreeAsync(string token, string owner, string repo, string treeShaOrRef, bool recursive, CancellationToken ct)
+    {
+        Calls.Add("GetTree");
+        var state = GetState(owner, repo);
+        if (!state.HeadBranch.TryGetValue(treeShaOrRef, out var branch))
+        {
+            throw new UploadException("not_found", "Not Found");
+        }
+
+        var tree = new GitHubTree
+        {
+            Sha = treeShaOrRef,
+            Truncated = false,
+            Tree = state.Branches[branch].Select(p => new GitHubTreeEntry { Path = p.Key, Type = "blob", Sha = p.Value.Sha, Size = p.Value.Bytes.Length }).ToList(),
+        };
+        return Task.FromResult(tree);
+    }
+
+    public Task<GitHubContentFile?> GetFileAsync(string token, string owner, string repo, string path, string gitRef, CancellationToken ct)
+    {
+        Calls.Add("GetFile");
+        var state = GetState(owner, repo);
+        if (!state.Branches.TryGetValue(gitRef, out var files) || !files.TryGetValue(path, out var file))
+        {
+            return Task.FromResult<GitHubContentFile?>(null);
+        }
+
+        return Task.FromResult<GitHubContentFile?>(new GitHubContentFile
+        {
+            Name = path[(path.LastIndexOf('/') + 1)..],
+            Path = path,
+            Sha = file.Sha,
+            Size = file.Bytes.Length,
+            Type = "file",
+            Encoding = "base64",
+            Content = Convert.ToBase64String(file.Bytes),
+            HtmlUrl = $"https://github.com/{owner}/{repo}/blob/{gitRef}/{path}",
+        });
+    }
+
+    public Task<GitHubFileCommit> PutFileAsync(string token, string owner, string repo, string path, string base64Content, string message, string branch, string? existingSha, string authorName, string authorEmail, CancellationToken ct)
+    {
+        Calls.Add("PutFile");
+        var state = GetState(owner, repo);
+        if (!state.Branches.TryGetValue(branch, out var files))
+        {
+            throw new UploadException("validation", "Branch not found: " + branch);
+        }
+
+        files.TryGetValue(path, out var existing);
+        if (existingSha is not null)
+        {
+            if (existing is null || existing.Sha != existingSha)
+            {
+                throw new UploadException("conflict", "sha does not match");
+            }
+        }
+        else if (existing is not null)
+        {
+            throw new UploadException("validation", "Invalid request. \"sha\" wasn't supplied.");
+        }
+
+        var bytes = Convert.FromBase64String(base64Content);
+        var action = existingSha is null ? "created" : "updated";
+        var oldHead = state.BranchHeads[branch];
+        var file = new FakeFile { Bytes = bytes, Sha = Sha(bytes) };
+        files[path] = file;
+        var commitSha = "commit:" + Guid.NewGuid().ToString("N");
+        state.BranchHeads[branch] = commitSha;
+        state.HeadBranch[commitSha] = branch;
+        state.HeadBranch.Remove(oldHead);
+        Commits.Add(new CommitRecord { Owner = owner, Repo = repo, Branch = branch, Path = path, Action = action, Message = message, AuthorName = authorName, AuthorEmail = authorEmail, CommitSha = commitSha });
+        return Task.FromResult(new GitHubFileCommit { Action = action, Path = path, ContentSha = file.Sha, CommitSha = commitSha, CommitHtmlUrl = $"https://github.com/{owner}/{repo}/commit/{commitSha}" });
+    }
+
+    public Task<GitHubFileCommit> DeleteFileAsync(string token, string owner, string repo, string path, string sha, string message, string branch, string authorName, string authorEmail, CancellationToken ct)
+    {
+        Calls.Add("DeleteFile");
+        var state = GetState(owner, repo);
+        if (!state.Branches.TryGetValue(branch, out var files) || !files.TryGetValue(path, out var existing))
+        {
+            throw new UploadException("not_found", "Not Found");
+        }
+
+        if (existing.Sha != sha)
+        {
+            throw new UploadException("conflict", "sha does not match");
+        }
+
+        var oldHead = state.BranchHeads[branch];
+        files.Remove(path);
+        var commitSha = "commit:" + Guid.NewGuid().ToString("N");
+        state.BranchHeads[branch] = commitSha;
+        state.HeadBranch[commitSha] = branch;
+        state.HeadBranch.Remove(oldHead);
+        Commits.Add(new CommitRecord { Owner = owner, Repo = repo, Branch = branch, Path = path, Action = "deleted", Message = message, AuthorName = authorName, AuthorEmail = authorEmail, CommitSha = commitSha });
+        return Task.FromResult(new GitHubFileCommit { Action = "deleted", Path = path, ContentSha = string.Empty, CommitSha = commitSha, CommitHtmlUrl = $"https://github.com/{owner}/{repo}/commit/{commitSha}" });
+    }
+
+    public Task<GitHubRepo> UpdateRepoAsync(string token, string owner, string repo, IDictionary<string, object?> fields, CancellationToken ct)
+    {
+        Calls.Add("UpdateRepo");
+        if (FailUpdateWithPermission)
+        {
+            throw new UploadException("permission", "Resource not accessible by personal access token");
+        }
+
+        var state = GetState(owner, repo);
+        if (fields.TryGetValue("description", out var d)) state.Repo.Description = d as string;
+        if (fields.TryGetValue("homepage", out var h)) state.Repo.Homepage = h as string;
+        if (fields.TryGetValue("private", out var p) && p is bool priv) state.Repo.Private = priv;
+        if (fields.TryGetValue("archived", out var a) && a is bool arch) state.Repo.Archived = arch;
+        return Task.FromResult(state.Repo);
+    }
+
+    public Task DeleteRepoAsync(string token, string owner, string repo, CancellationToken ct)
+    {
+        Calls.Add("DeleteRepo");
+        if (FailDeleteWithPermission)
+        {
+            throw new UploadException("permission", "Resource not accessible by personal access token");
+        }
+
+        var state = GetState(owner, repo);
+        _repos.Remove(Key(owner, repo));
+        return Task.CompletedTask;
+    }
+
+    public Task<GitHubBranch> CreateBranchAsync(string token, string owner, string repo, string branchName, string fromSha, CancellationToken ct)
+    {
+        Calls.Add("CreateBranch");
+        var state = GetState(owner, repo);
+        if (state.Branches.ContainsKey(branchName))
+        {
+            throw new UploadException("validation", "Reference already exists");
+        }
+
+        if (!state.HeadBranch.TryGetValue(fromSha, out var fromBranch))
+        {
+            throw new UploadException("validation", "Object does not exist");
+        }
+
+        AddBranch(owner, repo, branchName, fromBranch);
+        var head = state.BranchHeads[branchName];
+        return Task.FromResult(new GitHubBranch { Name = branchName, Commit = new GitHubBranchCommit { Sha = head } });
+    }
+
+    public Task DeleteBranchAsync(string token, string owner, string repo, string branchName, CancellationToken ct)
+    {
+        Calls.Add("DeleteBranch");
+        var state = GetState(owner, repo);
+        if (!state.Branches.ContainsKey(branchName))
+        {
+            throw new UploadException("validation", "Reference does not exist");
+        }
+
+        state.Branches.Remove(branchName);
+        var head = state.BranchHeads[branchName];
+        state.HeadBranch.Remove(head);
+        state.BranchHeads.Remove(branchName);
+        return Task.CompletedTask;
+    }
+
+    public Task<List<GitHubRelease>> ListReleasesAsync(string token, string owner, string repo, CancellationToken ct)
+    {
+        Calls.Add("ListReleases");
+        return Task.FromResult(GetState(owner, repo).Releases.OrderByDescending(r => r.Id).ToList());
+    }
+
+    public Task<GitHubRelease> CreateReleaseAsync(string token, string owner, string repo, string tag, string name, string body, bool draft, bool prerelease, CancellationToken ct)
+    {
+        Calls.Add("CreateRelease");
+        var state = GetState(owner, repo);
+        if (state.Releases.Any(r => string.Equals(r.TagName, tag, StringComparison.Ordinal)))
+        {
+            throw new UploadException("validation", "Validation Failed: already_exists");
+        }
+
+        var release = new GitHubRelease { Id = ++_nextId, TagName = tag, Name = string.IsNullOrWhiteSpace(name) ? tag : name, Body = body, Draft = draft, Prerelease = prerelease, HtmlUrl = $"https://github.com/{owner}/{repo}/releases/tag/{tag}" };
+        state.Releases.Add(release);
+        return Task.FromResult(release);
+    }
+
+    public Task<GitHubRelease> UpdateReleaseAsync(string token, string owner, string repo, long releaseId, IDictionary<string, object?> fields, CancellationToken ct)
+    {
+        Calls.Add("UpdateRelease");
+        var state = GetState(owner, repo);
+        var release = state.Releases.FirstOrDefault(r => r.Id == releaseId) ?? throw new UploadException("not_found", "Not Found");
+        if (fields.TryGetValue("tag_name", out var t) && t is string tag) release.TagName = tag;
+        if (fields.TryGetValue("name", out var n)) release.Name = n as string;
+        if (fields.TryGetValue("body", out var b)) release.Body = b as string;
+        if (fields.TryGetValue("draft", out var d) && d is bool draft) release.Draft = draft;
+        if (fields.TryGetValue("prerelease", out var p) && p is bool pre) release.Prerelease = pre;
+        return Task.FromResult(release);
+    }
+
+    public Task DeleteReleaseAsync(string token, string owner, string repo, long releaseId, CancellationToken ct)
+    {
+        Calls.Add("DeleteRelease");
+        var state = GetState(owner, repo);
+        var release = state.Releases.FirstOrDefault(r => r.Id == releaseId) ?? throw new UploadException("not_found", "Not Found");
+        state.Releases.Remove(release);
+        return Task.CompletedTask;
+    }
+
+    public Task DeleteReleaseAssetAsync(string token, string owner, string repo, long assetId, CancellationToken ct)
+    {
+        Calls.Add("DeleteReleaseAsset");
+        var state = GetState(owner, repo);
+        foreach (var release in state.Releases)
+        {
+            var asset = release.Assets.FirstOrDefault(a => a.Id == assetId);
+            if (asset is not null)
+            {
+                release.Assets.Remove(asset);
+                return Task.CompletedTask;
+            }
+        }
+
+        throw new UploadException("not_found", "Not Found");
     }
 }

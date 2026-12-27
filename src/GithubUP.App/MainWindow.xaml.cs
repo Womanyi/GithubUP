@@ -19,6 +19,8 @@ public partial class MainWindow : Window
     private bool _navigating;
 
     public UploadPage Upload { get; }
+    public RepositoryPage Repository { get; }
+    public ReleasesPage Releases { get; }
     public ProgressPage Progress { get; }
     public AccountsPage Accounts { get; }
     public SettingsPage SettingsView { get; }
@@ -30,18 +32,24 @@ public partial class MainWindow : Window
         InitializeComponent();
         AppHost.Initialize();
         Upload = new UploadPage(this);
+        Repository = new RepositoryPage(this);
+        Releases = new ReleasesPage(this);
         Progress = new ProgressPage(this);
         Accounts = new AccountsPage(this);
         SettingsView = new SettingsPage(this);
         Connection = new ConnectionPage(this);
         About = new AboutPage(this);
         _pages["upload"] = Upload;
+        _pages["repo"] = Repository;
+        _pages["releases"] = Releases;
         _pages["progress"] = Progress;
         _pages["accounts"] = Accounts;
         _pages["settings"] = SettingsView;
         _pages["connection"] = Connection;
         _pages["about"] = About;
         _nav["upload"] = NavUpload;
+        _nav["repo"] = NavRepo;
+        _nav["releases"] = NavReleases;
         _nav["progress"] = NavProgress;
         _nav["accounts"] = NavAccounts;
         _nav["settings"] = NavSettings;

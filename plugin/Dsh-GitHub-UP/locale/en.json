@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Dsh-GitHub-UP",
-    "description": "Uploads files, folders, or a mix of both straight to GitHub through the local GithubUP app. Also supports repository sync and Release assets. New repositories are public by default; a call uploads immediately. GitHub tokens stay inside GithubUP.",
+    "description": "Uploads files, folders, or a mix straight to GitHub through the local GithubUP app; also browses and edits repositories (read/write/delete text files), manages branches, updates or deletes repositories and Releases, and uploads Release assets. New repositories are public by default; calls execute immediately; deletions require confirm=true. GitHub tokens stay inside GithubUP.",
     "detail": "docs/DETAIL.md"
   }
 }

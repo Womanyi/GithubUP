@@ -21,19 +21,22 @@ export const name = 'dsh-github-up'
 export const inject = ['tools']
 
 const DESCRIPTION = [
-  '把本机文件、文件夹或两者混合直接上传到 GitHub，实际执行由本机 GithubUP 完成。',
-  '调用即上传，不会在工具内部再次确认。',
-  'mode=quick：提交到指定分支；仓库不存在时创建，省略 visibility 时为公开仓库（public），只有显式写 private 才是私人。',
-  'mode=sync：在本地已有的 Git 仓库里提交并 push；分支分歧时停止，绝不强推。',
-  'mode=release：把文件作为 Release 附件上传；文件夹会先打包成单个 .zip 再上传。',
-  '路径必须由这次调用给出；不支持、也不允许强推。',
-  '路径不存在、没有可上传内容、没有可用账号、单文件超过 100MB、命中疑似密钥文件名（如 id_rsa、*.pem）或将要强推时，会直接失败并返回原因。',
+  'GithubUP 统一工具：既能上传本机文件/文件夹，也能访问、浏览、编辑指定 GitHub 仓库，管理分支与 Release；全部由本机 GithubUP 执行。调用即执行，不会在工具内部再次确认。',
+  '一、上传（省略 action 或 action=upload）：mode=quick 提交到指定分支，仓库不存在时创建（省略 visibility 或 public 为公开，显式 private 才是私人）；mode=sync 在本地已有 Git 仓库里提交并 push（分歧时停止，绝不强推）；mode=release 把文件作为 Release 附件上传，文件夹先打成一个 .zip，tag 没有 Release 时自动创建。paths 必须是本机绝对路径，文件/文件夹/混合均可，sync 只接受一个 Git 仓库目录。',
+  '二、访问与编辑仓库（action 指定，调用即生效）：repo.get 访问仓库并返回仓库信息、分支列表与文件树；repo.update 修改 description/homepage/visibility(public|private)/archived；repo.delete 删除整个仓库（必须 confirm=true，不可恢复）；file.read 读取文件；file.write 新建或更新 UTF-8 文本文件（新建省略 sha，更新必须传当前 sha；content 为完整新内容；可用 branch 指定分支，默认仓库默认分支）；file.delete 删除文件（需要 path、sha、branch 可选）；branch.create 从 from 分支（默认默认分支）创建 branch；branch.delete 删除非默认分支。',
+  '三、Release 管理：release.list 列出 Releases 与附件；release.create 新建（tag、name、body、draft、prerelease）；release.update 修改（releaseId 必填，可改 tag/name/body/draft/prerelease）；release.delete 删除 Release（releaseId 且 confirm=true；不会删除 git tag）；release.delete_asset 删除单个附件（assetId 且 confirm=true）；上传附件用 mode=release。',
+  '限制：不允许强推；普通 Git 上传拒绝单文件超过 100MB 与疑似密钥文件名；图形编辑只支持 UTF-8 文本且单文件约 1MB 以内。GitHub 管理/删除类操作需要令牌具备相应权限（如 Administration 写权限或 delete_repo 范围），权限不足会原样返回原因。',
   'GitHub Token 只在 GithubUP 里，不在工具参数里，也不要向本工具提供令牌。',
 ].join('')
 
 const PARAMETERS = {
   type: 'object',
   properties: {
+    action: {
+      type: 'string',
+      enum: ['upload', 'repo.get', 'repo.update', 'repo.delete', 'file.read', 'file.write', 'file.delete', 'branch.create', 'branch.delete', 'release.list', 'release.create', 'release.update', 'release.delete', 'release.delete_asset'],
+      description: '省略或 upload：按 mode 上传/同步/发布附件。repo.get 访问仓库；repo.update 修改仓库设置；repo.delete 删除仓库（confirm=true）；file.read/file.write/file.delete 读写删文件；branch.create/branch.delete 管理分支；release.list/create/update/delete/delete_asset 管理 Releases。',
+    },
     mode: {
       type: 'string',
       enum: ['quick', 'sync', 'release'],
@@ -67,10 +70,25 @@ const PARAMETERS = {
     visibility: {
       type: 'string',
       enum: ['public', 'private'],
-      description: '省略或 public：新建仓库公开（默认）。只有显式写 private 时才创建仅自己和被邀请者可见的私人仓库。已存在的仓库沿用其现有可见性。',
+      description: '上传时：省略或 public 为公开（默认），显式 private 才创建私人仓库。repo.update 时：public/private 修改已存在仓库的可见性（需要管理员令牌权限）。',
     },
+    path: { type: 'string', description: 'file.read/file.write/file.delete 的仓库内相对路径，如 docs/说明.md（正斜杠）。' },
+    content: { type: 'string', description: 'file.write 的完整 UTF-8 文本内容；空字符串表示清空文件。' },
+    sha: { type: 'string', description: 'file.write 更新已有文件、file.delete 删除文件所需的当前文件 blob SHA（先 file.read 或 repo.get 获取）。新建文件不要传 sha。' },
+    from: { type: 'string', description: 'branch.create 的来源分支；留空用仓库默认分支的最新提交。' },
+    name: { type: 'string', description: 'release.create / release.update 的 Release 标题；create 留空等于 tag。' },
+    body: { type: 'string', description: 'release.create / release.update 的 Release 说明正文（Markdown）。' },
+    description: { type: 'string', description: 'repo.update 的仓库描述；传空字符串可清空。' },
+    homepage: { type: 'string', description: 'repo.update 的仓库主页地址；传空字符串可清空。' },
+    archived: { type: 'boolean', description: 'repo.update 是否归档/取消归档仓库。' },
+    draft: { type: 'boolean', description: 'release.create / release.update 是否草稿。' },
+    prerelease: { type: 'boolean', description: 'release.create / release.update 是否预发布。' },
+    releaseId: { type: 'number', description: 'release.update / release.delete 的 Release 数字编号（release.list 返回）。' },
+    assetId: { type: 'number', description: 'release.delete_asset 的附件数字编号（release.list 返回）。' },
+    confirm: { type: 'boolean', description: 'repo.delete、release.delete、release.delete_asset 必须显式传 true，表示已确认这是不可恢复的删除操作。' },
+    accountId: { type: 'string', description: '可选：使用哪个已保存的 GithubUP 账号；省略用默认账号。' },
   },
-  required: ['mode', 'paths', 'owner', 'repo'],
+  required: ['owner', 'repo'],
 }
 
 const OUTPUT_SCHEMA = {
@@ -94,6 +112,21 @@ const OUTPUT_SCHEMA = {
     nothingToCommit: { type: 'boolean' },
     errorCode: { type: 'string' },
     logTail: { type: 'array', items: { type: 'string' } },
+    action: { type: 'string' },
+    accountId: { type: 'string' },
+    repository: { type: 'object' },
+    branches: { type: 'array', items: { type: 'object' } },
+    files: { type: 'array', items: { type: 'object' } },
+    truncated: { type: 'boolean' },
+    empty: { type: 'boolean' },
+    file: { type: 'object' },
+    commit: { type: 'object' },
+    newBranch: { type: 'object' },
+    releases: { type: 'array', items: { type: 'object' } },
+    release: { type: 'object' },
+    deleted: { type: 'string' },
+    releaseId: { type: 'number' },
+    assetId: { type: 'number' },
   },
 }
 
@@ -117,6 +150,9 @@ async function readConfig() {
 }
 
 function render(_args, value) {
+  if (value.action && value.ok === true) {
+    return [{ type: 'text', text: JSON.stringify(value, null, 2) }]
+  }
   const lines = [value.message || (value.ok ? '上传成功。' : '上传失败。')]
   if (value.repoUrl) lines.push(`仓库：${value.repoUrl}`)
   if (value.commitUrl) lines.push(`提交：${value.commitUrl}`)
@@ -185,19 +221,73 @@ async function ensureRunning(config, base) {
   return { ok: false, error: '已尝试启动本机 GithubUP，但 30 秒内没有等到它开始监听。请手动打开 GithubUP 检查端口，或在「连接」页重新启用扩展。' }
 }
 
+const OPS_ACTIONS = ['repo.get', 'repo.update', 'repo.delete', 'file.read', 'file.write', 'file.delete', 'branch.create', 'branch.delete', 'release.list', 'release.create', 'release.update', 'release.delete', 'release.delete_asset']
+
 function validateArgs(args) {
   if (!args || typeof args !== 'object') return '缺少参数。'
-  if (!['quick', 'sync', 'release'].includes(args.mode)) return 'mode 必须是 quick、sync 或 release。'
-  if (!Array.isArray(args.paths) || args.paths.length === 0 || args.paths.some((p) => typeof p !== 'string' || p.trim() === '')) return 'paths 必须是一个或多个本机绝对路径。'
   if (typeof args.owner !== 'string' || args.owner.trim() === '') return '缺少 owner（GitHub 登录名或组织名）。'
   if (typeof args.repo !== 'string' || args.repo.trim() === '') return '缺少 repo（仓库名）。'
-  if (args.visibility !== undefined && args.visibility !== 'public' && args.visibility !== 'private') return 'visibility 只能是 public 或 private，省略时为公开。'
+  if (args.action !== undefined && typeof args.action !== 'string') return 'action 必须是字符串。'
+  const action = typeof args.action === 'string' && args.action.trim() !== '' ? args.action.trim().toLowerCase() : 'upload'
+  if (action !== 'upload' && !OPS_ACTIONS.includes(action)) return `未知的 action：${args.action}。`
+  if (args.visibility !== undefined && args.visibility !== 'public' && args.visibility !== 'private') return 'visibility 只能是 public 或 private。'
+  if (action === 'upload') {
+    if (!['quick', 'sync', 'release'].includes(args.mode)) return '上传时 mode 必须是 quick、sync 或 release。'
+    if (!Array.isArray(args.paths) || args.paths.length === 0 || args.paths.some((p) => typeof p !== 'string' || p.trim() === '')) return '上传时 paths 必须是一个或多个本机绝对路径。'
+    return null
+  }
+  if (action === 'file.read' || action === 'file.write' || action === 'file.delete') {
+    if (typeof args.path !== 'string' || args.path.trim() === '') return `${action} 需要 path（仓库内相对路径）。`
+  }
+  if (action === 'file.write' && typeof args.content !== 'string') return 'file.write 需要 content 字符串（完整的新内容）。'
+  if (action === 'file.delete' && (typeof args.sha !== 'string' || args.sha.trim() === '')) return 'file.delete 需要 sha（当前文件 SHA，可先用 file.read 获取）。'
+  if (action === 'branch.create' || action === 'branch.delete') {
+    if (typeof args.branch !== 'string' || args.branch.trim() === '') return `${action} 需要 branch。`
+  }
+  if (action === 'release.create' && (typeof args.tag !== 'string' || args.tag.trim() === '')) return 'release.create 需要 tag。'
+  if ((action === 'release.update' || action === 'release.delete') && !Number.isFinite(args.releaseId)) return `${action} 需要 releaseId（数字）。`
+  if (action === 'release.delete_asset' && !Number.isFinite(args.assetId)) return 'release.delete_asset 需要 assetId（数字）。'
+  if ((action === 'repo.delete' || action === 'release.delete' || action === 'release.delete_asset') && args.confirm !== true) return `${action} 是不可恢复的删除操作，需要显式传入 confirm=true。`
   return null
+}
+
+function buildOperationBody(args, action) {
+  const body = { action, owner: args.owner.trim(), repo: args.repo.trim() }
+  for (const key of ['accountId', 'branch', 'from', 'path', 'sha', 'message', 'tag', 'name', 'body', 'description', 'homepage', 'visibility']) {
+    if (typeof args[key] === 'string') body[key] = args[key]
+  }
+  if (typeof args.content === 'string') body.content = args.content
+  for (const key of ['draft', 'prerelease', 'archived', 'confirm']) {
+    if (typeof args[key] === 'boolean') body[key] = args[key]
+  }
+  if (Number.isFinite(args.releaseId)) body.releaseId = args.releaseId
+  if (Number.isFinite(args.assetId)) body.assetId = args.assetId
+  return body
+}
+
+async function executeOperation(args, action, base, headers, exec) {
+  let res
+  try {
+    res = await fetch(`${base}/v1/ops`, {
+      method: 'POST', headers, body: JSON.stringify(buildOperationBody(args, action)),
+      signal: withTimeout(90000, exec?.signal),
+    })
+  } catch (error) {
+    if (exec?.signal?.aborted) return fail('cancelled', '操作已取消（如果请求已经到达 GithubUP，实际结果以本机日志为准）。')
+    return fail('connection_failed', `无法连接本机 GithubUP：${error?.message || error}。操作未确认执行。`)
+  }
+  const data = await res.json().catch(() => null)
+  if (!res.ok || !data || data.ok !== true) {
+    const error = data?.error
+    return fail(error?.code || `http_${res.status}`, error?.message || `GithubUP 拒绝了操作（HTTP ${res.status}）。`)
+  }
+  return data
 }
 
 async function execute(args, exec) {
   const invalid = validateArgs(args)
   if (invalid) return fail('invalid_args', invalid)
+  const action = typeof args.action === 'string' && args.action.trim() !== '' ? args.action.trim().toLowerCase() : 'upload'
 
   const config = await readConfig()
   if (!config) {
@@ -209,6 +299,7 @@ async function execute(args, exec) {
   if (!running.ok) return fail('app_not_running', running.error)
 
   const headers = { 'X-GithubUP-Secret': config.secret, 'Content-Type': 'application/json' }
+  if (action !== 'upload') return executeOperation(args, action, base, headers, exec)
   const body = { mode: args.mode, paths: args.paths, owner: args.owner.trim(), repo: args.repo.trim() }
   if (typeof args.branch === 'string' && args.branch.trim() !== '') body.branch = args.branch.trim()
   if (typeof args.tag === 'string' && args.tag.trim() !== '') body.tag = args.tag.trim()

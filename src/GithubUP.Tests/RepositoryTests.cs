@@ -1,0 +1,418 @@
+using System.Net;
+using System.Net.Http;
+using System.Text;
+using System.Text.Json;
+using GithubUP.Core;
+
+namespace GithubUP.Tests;
+
+internal static class RepositoryTests
+{
+    public static void Register(Action<string, Func<Task>> add)
+    {
+        add("仓库访问：分支/目录树/中文与二进制及超大文件只读规则", RepositoryBrowse);
+        add("仓库编辑：新建/更新(SHA 保护)/删除都生成提交，路径与大小上限校验", RepositoryEdit);
+        add("仓库管理：修改仓库设置与删除仓库，权限错误透传", RepoAdminSettings);
+        add("分支管理：创建、删除与默认分支保护", BranchAdmin);
+        add("Release 管理：列出、创建、修改、删除附件与 Release", ReleaseAdmin);
+        add("GitHub API（假 HTTP）：仓库/分支/Release 管理的请求与 409 冲突", AdminHttpClient);
+        add("回环 /v1/ops：仓库、文件、分支、Release 操作与 confirm 保护", LoopbackOps);
+    }
+
+    private static (FakeRepositoryApi Api, RepositoryService Repo, GitHubAdminService Admin, AccountService Accounts, SettingsService Settings) Setup(string name, FakeRepositoryApi? api = null)
+    {
+        var root = Path.Combine(Program.TempRoot, "repo-tests", name);
+        Program.DeleteDirHard(root);
+        var data = Path.Combine(root, "data");
+        Directory.CreateDirectory(data);
+        Environment.SetEnvironmentVariable("GITHUBUP_DATA_DIR", data);
+        var accounts = new AccountService(Path.Combine(root, "accounts.bin"));
+        accounts.Add("测试账号", "ghp_RepoTestToken1234567890abcdefghij", "tester");
+        var settings = new SettingsService(Path.Combine(root, "settings.json"));
+        var s = settings.Current;
+        s.WorkDir = Path.Combine(data, "work");
+        settings.Save(s);
+        api ??= new FakeRepositoryApi();
+        var repo = new RepositoryService(accounts, settings, _ => api);
+        var admin = new GitHubAdminService(accounts, settings, _ => api);
+        return (api, repo, admin, accounts, settings);
+    }
+
+    private static async Task RepositoryBrowse()
+    {
+        var (api, repo, _, _, _) = Setup("browse");
+        api.AddRepo("tester", "demo", isPrivate: true);
+        api.AddFile("tester", "demo", "main", "README.md", "# 根说明");
+        api.AddFile("tester", "demo", "main", "docs/说明.md", "你好，世界");
+        api.AddFile("tester", "demo", "main", "docs/sub/a.txt", "a");
+        api.AddFile("tester", "demo", "main", "assets/图片.png", new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x00, 0x01, 0x02 });
+        api.AddFile("tester", "demo", "main", "big.bin", new byte[1_000_001]);
+        api.AddBranch("tester", "demo", "dev", "main");
+        api.AddFile("tester", "demo", "dev", "docs/说明.md", "开发分支里的内容");
+
+        var session = await repo.OpenAsync(null, "tester", "demo", null);
+        Check.Equal("main", session.Branch, "省略分支用默认分支");
+        Check.True(session.Repo.Private, "私人仓库标记");
+        Check.Equal(2, session.Branches.Count, "两个分支");
+        var rootEntries = RepositoryTree.ListDirectory(session.Files, "");
+        Check.True(rootEntries[0].IsDirectory && rootEntries[1].IsDirectory, "文件夹排在前面");
+        Check.Equal("assets", rootEntries[0].Name, "按名称排序的目录 assets");
+        Check.True(rootEntries.Any(e => !e.IsDirectory && e.Name == "README.md"), "根文件出现在目录列表");
+        var docs = RepositoryTree.ListDirectory(session.Files, "docs");
+        Check.True(docs.Any(e => e.IsDirectory && e.Name == "sub" && e.Path == "docs/sub"), "子目录");
+        var md = docs.Single(e => !e.IsDirectory && e.Name == "说明.md");
+        Check.Equal(TaskManager.FormatBytes(Encoding.UTF8.GetByteCount("你好，世界")), md.SizeText, "文件大小显示");
+        Check.Equal("docs", RepositoryTree.ParentPath("docs/sub"), "父目录");
+        Check.Equal("", RepositoryTree.ParentPath("docs"), "根目录的父目录为空");
+        Check.Equal("docs/新.md", RepositoryTree.Combine("docs", "新.md"), "拼接目录");
+
+        var file = await repo.ReadFileAsync(session, "docs/说明.md");
+        Check.True(file.Editable, "UTF-8 文本可编辑");
+        Check.Equal("你好，世界", file.Text, "中文内容正确解码");
+        Check.True(file.Sha.Length > 10 && file.HtmlUrl!.Contains("/blob/main/docs/"), "返回 SHA 与网页链接");
+
+        var binary = await repo.ReadFileAsync(session, "assets/图片.png");
+        Check.True(binary.IsBinary && !binary.Editable, "含 NUL 的二进制文件只读");
+        Check.True(binary.ReadOnlyReason!.Contains("二进制"), "说明只读原因");
+        Check.Equal(string.Empty, binary.Text, "二进制不返回文本");
+        var big = await repo.ReadFileAsync(session, "big.bin");
+        Check.True(big.IsTooLarge && !big.Editable, "超过 1MB 的文件只读");
+        Check.True(big.ReadOnlyReason!.Contains("1 MB"), "说明大小上限");
+
+        var devSession = await repo.OpenAsync(null, "tester", "demo", "dev");
+        Check.Equal("dev", devSession.Branch, "指定分支");
+        Check.Equal("开发分支里的内容", (await repo.ReadFileAsync(devSession, "docs/说明.md")).Text, "按分支读取不同内容");
+        await Check.ThrowsAsync(() => repo.OpenAsync(null, "tester", "demo", "no-such-branch"), "branch_not_found", "分支不存在");
+        await Check.ThrowsAsync(() => repo.OpenAsync(null, "tester", "missing", null), "repo_not_found", "仓库不存在");
+        await Check.ThrowsAsync(() => repo.OpenAsync(null, "bad owner", "demo", null), "invalid_args", "非法所有者");
+        await Check.ThrowsAsync(() => repo.ReadFileAsync(session, "docs/没有.md"), "not_found", "文件不存在");
+    }
+
+    private static async Task RepositoryEdit()
+    {
+        var (api, repo, _, _, settings) = Setup("edit");
+        api.AddRepo("tester", "demo");
+        api.AddFile("tester", "demo", "main", "docs/readme.md", "旧内容");
+        var session = await repo.OpenAsync(null, "tester", "demo", null);
+        var old = await repo.ReadFileAsync(session, "docs/readme.md");
+
+        var created = await repo.SaveFileAsync(session, "notes/新建 文件.md", "# 新文件\n中文内容", null, "添加新文件");
+        Check.Equal("created", created.Action, "新建动作");
+        Check.True(created.CommitSha.Length > 5 && created.CommitHtmlUrl!.Contains("/commit/"), "返回提交编号与链接");
+        var last = api.Commits[^1];
+        Check.Equal("添加新文件", last.Message, "自定义提交说明");
+        Check.Equal("ManYi（LuLu）", last.AuthorName, "使用应用内提交作者名");
+        Check.Equal("womanyi2023@outlook.com", last.AuthorEmail, "使用应用内提交邮箱");
+        Check.Equal("main", last.Branch, "提交到当前分支");
+        var newFile = await repo.ReadFileAsync(session, "notes/新建 文件.md");
+        Check.Equal("# 新文件\n中文内容", newFile.Text, "新文件内容可读回");
+        Check.Equal(created.ContentSha, newFile.Sha, "返回的 blob SHA 与仓库一致");
+
+        await Check.ThrowsAsync(() => repo.SaveFileAsync(session, "notes/新建 文件.md", "覆盖", null, "不该成功"), "conflict", "不带 SHA 覆盖已有文件被拒绝");
+        await Check.ThrowsAsync(() => repo.SaveFileAsync(session, "notes/新建 文件.md", "覆盖", "wrong-sha", "不该成功"), "conflict", "SHA 不匹配被拒绝");
+        var updated = await repo.SaveFileAsync(session, "notes/新建 文件.md", "更新后的内容", newFile.Sha, "更新内容");
+        Check.Equal("updated", updated.Action, "更新动作");
+        Check.Equal("更新内容", api.Commits[^1].Message, "更新提交说明");
+        Check.Equal("更新后的内容", (await repo.ReadFileAsync(session, "notes/新建 文件.md")).Text, "更新后内容一致");
+
+        var current = await repo.ReadFileAsync(session, "notes/新建 文件.md");
+        await Check.ThrowsAsync(() => repo.DeleteFileAsync(session, "notes/新建 文件.md", "wrong-sha", "删除"), "conflict", "删除时 SHA 不匹配被拒绝");
+        var deleted = await repo.DeleteFileAsync(session, "notes/新建 文件.md", current.Sha, "删除新文件");
+        Check.Equal("deleted", deleted.Action, "删除动作");
+        Check.Equal("deleted", api.Commits[^1].Action, "记录删除提交");
+        await Check.ThrowsAsync(() => repo.ReadFileAsync(session, "notes/新建 文件.md"), "not_found", "删除后文件不存在");
+
+        var before = api.Commits.Count;
+        await Check.ThrowsAsync(() => repo.SaveFileAsync(session, "too-big.txt", new string('a', 1_000_001), null, "太大"), "validation", "超过 1MB 的文本不能保存");
+        Check.Equal(before, api.Commits.Count, "超限内容没有触发 API 提交");
+        var cleared = await repo.SaveFileAsync(session, "docs/readme.md", "", old.Sha, "");
+        Check.Equal("updated", cleared.Action, "空内容更新成功");
+        Check.Equal("Update docs/readme.md via GithubUP", api.Commits[^1].Message, "默认更新说明");
+        Check.Equal("", (await repo.ReadFileAsync(session, "docs/readme.md")).Text, "空内容文件可保存");
+
+        Check.Equal("docs/指南/a.md", RepositoryService.NormalizeRepoPath("docs\\指南\\a.md"), "反斜杠规范为正斜杠");
+        foreach (var bad in new[] { "", "  ", "/abs", "dir/", "a//b", "a/../b", "./a", ".git/config", ".GIT/hooks/x", "dir./x", "bad<.txt", "a:b" })
+        {
+            var invalidPath = bad;
+            await Check.ThrowsAsync(() => { RepositoryService.NormalizeRepoPath(invalidPath); return Task.CompletedTask; }, "invalid_path", "非法路径应被拒绝：" + bad);
+        }
+    }
+
+    private static async Task RepoAdminSettings()
+    {
+        var (api, repo, admin, _, _) = Setup("admin-repo");
+        api.AddRepo("tester", "demo", isPrivate: false);
+        var updated = await admin.UpdateRepoSettingsAsync(null, "tester", "demo", "新的描述", true, "https://example.com/demo", true);
+        Check.Equal("新的描述", updated.Description, "描述已修改");
+        Check.True(updated.Private, "可见性已改为私人");
+        Check.Equal("https://example.com/demo", updated.Homepage, "主页已修改");
+        Check.True(updated.Archived, "可归档仓库");
+        var partial = await admin.UpdateRepoSettingsAsync(null, "tester", "demo", null, null, null, false);
+        Check.Equal("新的描述", partial.Description, "未提供的字段保持不变");
+        Check.True(!partial.Archived && partial.Private, "取消归档不影响私人可见性");
+        await Check.ThrowsAsync(() => admin.UpdateRepoSettingsAsync(null, "tester", "demo", null, null, null, null), "invalid_args", "没有任何修改字段时报错");
+
+        api.FailUpdateWithPermission = true;
+        var denied = await Check.ThrowsAsync(() => admin.UpdateRepoSettingsAsync(null, "tester", "demo", "x", false, null, null), "permission", "无权限修改仓库设置");
+        Check.Contains("Administration", denied.Message, "权限提示写明 Administration");
+        api.FailUpdateWithPermission = false;
+        api.FailDeleteWithPermission = true;
+        var deniedDelete = await Check.ThrowsAsync(() => admin.DeleteRepoAsync(null, "tester", "demo"), "permission", "无权限删除仓库");
+        Check.Contains("Administration", deniedDelete.Message, "删除权限提示");
+        api.FailDeleteWithPermission = false;
+
+        Check.True(await admin.DeleteRepoAsync(null, "tester", "demo"), "删除仓库返回成功");
+        await Check.ThrowsAsync(() => repo.OpenAsync(null, "tester", "demo", null), "repo_not_found", "删除后无法再访问仓库");
+        await Check.ThrowsAsync(() => admin.DeleteRepoAsync(null, "tester", "不存在"), null, "删除不存在的仓库报错");
+    }
+
+    private static async Task BranchAdmin()
+    {
+        var (api, repo, admin, _, _) = Setup("admin-branch");
+        api.AddRepo("tester", "demo");
+        api.AddFile("tester", "demo", "main", "README.md", "hi");
+        var created = await admin.CreateBranchAsync(null, "tester", "demo", "feature/新功能", null);
+        Check.Equal("feature/新功能", created.Name, "创建中文斜杠分支");
+        Check.True(!string.IsNullOrEmpty(created.Commit?.Sha), "新分支带提交 SHA");
+        var session = await repo.OpenAsync(null, "tester", "demo", "feature/新功能");
+        Check.Equal("hi", (await repo.ReadFileAsync(session, "README.md")).Text, "新分支继承来源分支内容");
+        await Check.ThrowsAsync(() => admin.CreateBranchAsync(null, "tester", "demo", "feature/新功能", null), "branch_exists", "重复分支");
+        await Check.ThrowsAsync(() => admin.CreateBranchAsync(null, "tester", "demo", "another", "ghost"), "branch_not_found", "来源分支不存在");
+        await Check.ThrowsAsync(() => admin.CreateBranchAsync(null, "tester", "demo", "-bad", null), "invalid_args", "非法分支名");
+        await Check.ThrowsAsync(() => admin.DeleteBranchAsync(null, "tester", "demo", "main"), "invalid_args", "不能删除默认分支");
+        Check.Contains("默认分支", (await Check.ThrowsAsync(() => admin.DeleteBranchAsync(null, "tester", "demo", "main"), null, "默认分支保护提示")).Message, "默认分支保护原因");
+        await Check.ThrowsAsync(() => admin.DeleteBranchAsync(null, "tester", "demo", "no-such"), "not_found", "删除不存在的分支");
+        Check.True(await admin.DeleteBranchAsync(null, "tester", "demo", "feature/新功能"), "删除非默认分支成功");
+        await Check.ThrowsAsync(() => repo.OpenAsync(null, "tester", "demo", "feature/新功能"), "branch_not_found", "删除后的分支无法访问");
+    }
+
+    private static async Task ReleaseAdmin()
+    {
+        var (api, _, admin, _, _) = Setup("admin-release");
+        api.AddRepo("tester", "demo");
+        var seeded = api.AddRelease("tester", "demo", "v0.1.0", "旧标题", "旧说明", false, false, "app.zip", "extra.txt");
+        var list = await admin.ListReleasesAsync(null, "tester", "demo");
+        Check.Equal(1, list.Count, "列出一个 Release");
+        Check.Equal(2, list[0].Assets.Count, "包含两个附件");
+
+        var created = await admin.CreateReleaseAsync(null, "tester", "demo", "v0.2.0", "", "新版本说明", true, true);
+        Check.Equal("v0.2.0", created.Name, "标题为空时默认等于 tag");
+        Check.True(created.Draft && created.Prerelease, "草稿与预发布标记");
+        Check.Contains("/releases/tag/v0.2.0", created.HtmlUrl, "Release 链接");
+        await Check.ThrowsAsync(() => admin.CreateReleaseAsync(null, "tester", "demo", "v0.2.0", null, null, false, false), "release_exists", "重复 tag 不能创建 Release");
+        await Check.ThrowsAsync(() => admin.CreateReleaseAsync(null, "tester", "demo", "bad..tag", null, null, false, false), "invalid_args", "非法 tag");
+
+        var updated = await admin.UpdateReleaseAsync(null, "tester", "demo", created.Id, "v0.2.0-rc1", "候选版", "正文已修改", false, true);
+        Check.Equal("v0.2.0-rc1", updated.TagName, "tag 可修改");
+        Check.Equal("候选版", updated.Name, "标题可修改");
+        Check.Equal("正文已修改", updated.Body, "正文可修改");
+        Check.True(!updated.Draft && updated.Prerelease, "草稿可取消、预发布保持");
+        await Check.ThrowsAsync(() => admin.UpdateReleaseAsync(null, "tester", "demo", 0, "v1", null, null, null, null), "invalid_args", "releaseId 无效");
+        await Check.ThrowsAsync(() => admin.UpdateReleaseAsync(null, "tester", "demo", created.Id, null, null, null, null, null), "invalid_args", "没有任何更新字段");
+
+        var assetId = seeded.Assets[0].Id;
+        Check.True(await admin.DeleteReleaseAssetAsync(null, "tester", "demo", assetId), "删除附件");
+        list = await admin.ListReleasesAsync(null, "tester", "demo");
+        Check.Equal(1, seeded.Assets.Count, "附件删除后只剩一个");
+        await Check.ThrowsAsync(() => admin.DeleteReleaseAssetAsync(null, "tester", "demo", 999999), "not_found", "删除不存在的附件");
+        Check.True(await admin.DeleteReleaseAsync(null, "tester", "demo", created.Id), "删除 Release");
+        list = await admin.ListReleasesAsync(null, "tester", "demo");
+        Check.Equal(1, list.Count, "删除后列表减少");
+        await Check.ThrowsAsync(() => admin.DeleteReleaseAsync(null, "tester", "demo", 999999), "not_found", "删除不存在的 Release");
+        await Check.ThrowsAsync(() => admin.DeleteReleaseAsync(null, "tester", "demo", 0), "invalid_args", "无效 releaseId");
+    }
+
+    private static async Task AdminHttpClient()
+    {
+        var handler = new FakeHttpHandler();
+        using var http = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
+        var client = new GitHubClient(http, "https://api.github.com", "https://uploads.github.com", "GithubUP.Tests/0.2.0");
+        using var cts = new CancellationTokenSource();
+        var token = cts.Token;
+
+        handler.Responder = (req, _) =>
+        {
+            var method = req.Method.Method;
+            var path = req.RequestUri!.AbsolutePath;
+            if (method == "PATCH" && path == "/repos/tester/demo")
+                return FakeHttpHandler.Json(HttpStatusCode.OK, "{\"id\":1,\"name\":\"demo\",\"full_name\":\"tester/demo\",\"html_url\":\"https://github.com/tester/demo\",\"private\":true,\"description\":\"new\",\"homepage\":\"https://example.com\",\"archived\":true,\"default_branch\":\"main\"}");
+            if (method == "DELETE" && path == "/repos/tester/demo") return new HttpResponseMessage(HttpStatusCode.NoContent);
+            if (method == "POST" && path == "/repos/tester/demo/git/refs")
+                return FakeHttpHandler.Json(HttpStatusCode.Created, "{\"ref\":\"refs/heads/feature/x\",\"object\":{\"sha\":\"abc123\"}}");
+            if (method == "DELETE" && path == "/repos/tester/demo/git/refs/heads/feature/x") return new HttpResponseMessage(HttpStatusCode.NoContent);
+            if (method == "GET" && path == "/repos/tester/demo/releases")
+                return FakeHttpHandler.Json(HttpStatusCode.OK, "[{\"id\":42,\"tag_name\":\"v0.2.0\",\"name\":\"标题\",\"body\":\"正文\",\"draft\":false,\"prerelease\":true,\"html_url\":\"https://github.com/tester/demo/releases/tag/v0.2.0\",\"assets\":[{\"id\":7,\"name\":\"a.zip\",\"size\":12}]}]");
+            if (method == "POST" && path == "/repos/tester/demo/releases")
+                return FakeHttpHandler.Json(HttpStatusCode.Created, "{\"id\":43,\"tag_name\":\"v0.3.0\",\"name\":\"候选\",\"body\":\"说明\",\"draft\":true,\"prerelease\":true,\"html_url\":\"https://github.com/tester/demo/releases/tag/v0.3.0\"}");
+            if (method == "PATCH" && path == "/repos/tester/demo/releases/43")
+                return FakeHttpHandler.Json(HttpStatusCode.OK, "{\"id\":43,\"tag_name\":\"v0.3.1\",\"name\":\"新标题\",\"body\":\"新正文\",\"draft\":false,\"prerelease\":true,\"html_url\":\"https://github.com/tester/demo/releases/tag/v0.3.1\"}");
+            if (method == "DELETE" && path == "/repos/tester/demo/releases/43") return new HttpResponseMessage(HttpStatusCode.NoContent);
+            if (method == "DELETE" && path == "/repos/tester/demo/releases/assets/7") return new HttpResponseMessage(HttpStatusCode.NoContent);
+            if (method == "PATCH" && path == "/repos/tester/conflict")
+                return FakeHttpHandler.Json(HttpStatusCode.Conflict, "{\"message\":\"sha does not match\"}");
+            return FakeHttpHandler.Json(HttpStatusCode.NotFound, "{\"message\":\"Not Found\"}");
+        };
+
+        var repo = await client.UpdateRepoAsync("t", "tester", "demo", new Dictionary<string, object?> { ["description"] = "new", ["private"] = true, ["homepage"] = "https://example.com", ["archived"] = true }, token);
+        Check.Equal("new", repo.Description, "PATCH 仓库响应");
+        Check.True(repo.Private && repo.Archived, "仓库属性反序列化");
+        var patchReq = handler.Requests[^1];
+        Check.Equal("PATCH /repos/tester/demo", patchReq.Method + " " + new Uri(patchReq.Url).AbsolutePath, "仓库设置使用 PATCH");
+        Check.Contains("\"private\":true", patchReq.Body ?? "", "请求体包含 private");
+        await client.DeleteRepoAsync("t", "tester", "demo", token);
+        Check.Equal("DELETE /repos/tester/demo", handler.Requests[^1].Method + " " + new Uri(handler.Requests[^1].Url).AbsolutePath, "删除仓库使用 DELETE");
+
+        var branch = await client.CreateBranchAsync("t", "tester", "demo", "feature/x", "abc123", token);
+        Check.Equal("abc123", branch.Commit?.Sha, "创建分支响应");
+        var branchReq = handler.Requests[^1];
+        Check.Contains("\"ref\":\"refs/heads/feature/x\"", branchReq.Body ?? "", "创建分支 ref 前缀");
+        Check.Contains("\"sha\":\"abc123\"", branchReq.Body ?? "", "创建分支来源 SHA");
+        await client.DeleteBranchAsync("t", "tester", "demo", "feature/x", token);
+        Check.Equal("DELETE /repos/tester/demo/git/refs/heads/feature/x", handler.Requests[^1].Method + " " + new Uri(handler.Requests[^1].Url).AbsolutePath, "删除分支路径");
+
+        var releases = await client.ListReleasesAsync("t", "tester", "demo", token);
+        Check.Equal(1, releases.Count, "列出 Release");
+        Check.Equal("正文", releases[0].Body, "Release 正文字段");
+        Check.True(releases[0].Prerelease && releases[0].Assets.Count == 1, "预发布与附件反序列化");
+        Check.Contains("/releases?", handler.Requests[^1].Url, "列表分页参数");
+
+        var created = await client.CreateReleaseAsync("t", "tester", "demo", "v0.3.0", "候选", "说明", true, true, token);
+        Check.Equal(43L, created.Id, "创建 Release 响应");
+        var createBody = handler.Requests[^1].Body ?? "";
+        Check.Contains("\"tag_name\":\"v0.3.0\"", createBody, "创建 tag_name");
+        Check.Contains("\"draft\":true", createBody, "创建 draft");
+        using (var createDoc = JsonDocument.Parse(createBody))
+        {
+            Check.Equal("说明", createDoc.RootElement.GetProperty("body").GetString(), "创建正文（JSON 中的中文编码不影响值）");
+        }
+        var updated = await client.UpdateReleaseAsync("t", "tester", "demo", 43, new Dictionary<string, object?> { ["tag_name"] = "v0.3.1", ["name"] = "新标题", ["body"] = "新正文", ["draft"] = false }, token);
+        Check.Equal("v0.3.1", updated.TagName, "修改 Release 响应");
+        Check.Equal("PATCH /repos/tester/demo/releases/43", handler.Requests[^1].Method + " " + new Uri(handler.Requests[^1].Url).AbsolutePath, "修改 Release 使用 PATCH");
+        using (var patchDoc = JsonDocument.Parse(handler.Requests[^1].Body ?? "{}"))
+        {
+            Check.Equal("新正文", patchDoc.RootElement.GetProperty("body").GetString(), "修改正文");
+        }
+        await client.DeleteReleaseAsync("t", "tester", "demo", 43, token);
+        Check.Equal("DELETE /repos/tester/demo/releases/43", handler.Requests[^1].Method + " " + new Uri(handler.Requests[^1].Url).AbsolutePath, "删除 Release 路径");
+        await client.DeleteReleaseAssetAsync("t", "tester", "demo", 7, token);
+        Check.Equal("DELETE /repos/tester/demo/releases/assets/7", handler.Requests[^1].Method + " " + new Uri(handler.Requests[^1].Url).AbsolutePath, "删除附件路径");
+        await Check.ThrowsAsync(() => client.UpdateRepoAsync("t", "tester", "conflict", new Dictionary<string, object?> { ["description"] = "x" }, token), "conflict", "409 映射为 conflict");
+    }
+
+    private static async Task LoopbackOps()
+    {
+        var (api, repo, admin, accounts, settings) = Setup("loopback-ops");
+        api.AddRepo("tester", "demo");
+        api.AddFile("tester", "demo", "main", "README.md", "原始内容");
+        var log = new LogService(null, Path.Combine(AppPaths.DataDir, "logs"));
+        var history = new HistoryService(Path.Combine(AppPaths.DataDir, "history.json"));
+        using var tasks = new TaskManager(accounts, settings, history, log, new GitRunner(), _ => new FakeGitHubApi());
+        var secret = "ops-test-secret-0123456789abcdef";
+        await using var server = new LoopbackServer(tasks, accounts, log, settings, secret, null, repo, admin);
+        var port = await server.StartAsync(48900 + Random.Shared.Next(0, 60));
+        using var http = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{port}") };
+
+        async Task<JsonDocument> Op(object body, HttpStatusCode expected = HttpStatusCode.OK, bool withSecret = true)
+        {
+            var request = new HttpRequestMessage(HttpMethod.Post, "/v1/ops") { Content = new StringContent(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json") };
+            if (withSecret) request.Headers.Add("X-GithubUP-Secret", secret);
+            var response = await http.SendAsync(request);
+            var text = await response.Content.ReadAsStringAsync();
+            Check.Equal(expected, response.StatusCode, "回环 /v1/ops 状态码：" + text);
+            return JsonDocument.Parse(text);
+        }
+
+        using (var noAuth = await Op(new { action = "repo.get", owner = "tester", repo = "demo" }, HttpStatusCode.Unauthorized, withSecret: false))
+        {
+            Check.Contains("unauthorized", noAuth.RootElement.GetProperty("error").GetProperty("code").GetString() ?? "", "缺少口令被拒绝");
+        }
+
+        using (var got = await Op(new { action = "repo.get", owner = "tester", repo = "demo" }))
+        {
+            var root = got.RootElement;
+            Check.True(root.GetProperty("ok").GetBoolean(), "repo.get 成功");
+            Check.Equal("tester/demo", root.GetProperty("repository").GetProperty("fullName").GetString(), "返回仓库信息");
+            Check.Equal("main", root.GetProperty("branch").GetString(), "返回当前分支");
+            Check.True(root.GetProperty("files").GetArrayLength() == 1, "返回文件树");
+        }
+
+        string readSha;
+        using (var read = await Op(new { action = "file.read", owner = "tester", repo = "demo", path = "README.md" }))
+        {
+            var f = read.RootElement.GetProperty("file");
+            Check.Equal("原始内容", f.GetProperty("text").GetString(), "file.read 返回文本");
+            Check.True(f.GetProperty("editable").GetBoolean(), "可编辑");
+            readSha = f.GetProperty("sha").GetString() ?? "";
+        }
+
+        using (var write = await Op(new { action = "file.write", owner = "tester", repo = "demo", path = "docs/新文件.md", content = "来自回环的新文件", message = "回环创建" }))
+        {
+            var commit = write.RootElement.GetProperty("commit");
+            Check.Equal("created", commit.GetProperty("action").GetString(), "file.write 新建");
+            Check.Equal("回环创建", api.Commits[^1].Message, "提交说明来自请求");
+        }
+
+        using (var bad = await Op(new { action = "file.write", owner = "tester", repo = "demo", path = "README.md", content = "无 SHA 覆盖" }, HttpStatusCode.Conflict))
+        {
+            Check.Contains("conflict", bad.RootElement.GetProperty("error").GetProperty("code").GetString() ?? "", "不带 SHA 覆盖返回 409 conflict");
+        }
+
+        using (var del = await Op(new { action = "file.delete", owner = "tester", repo = "demo", path = "README.md", sha = readSha, message = "回环删除" }))
+        {
+            Check.Equal("deleted", del.RootElement.GetProperty("commit").GetProperty("action").GetString(), "file.delete 成功");
+        }
+
+        using (var branch = await Op(new { action = "branch.create", owner = "tester", repo = "demo", branch = "dev" }))
+        {
+            Check.Equal("dev", branch.RootElement.GetProperty("newBranch").GetProperty("name").GetString(), "branch.create 成功");
+        }
+        using (var branch = await Op(new { action = "branch.delete", owner = "tester", repo = "demo", branch = "dev" }))
+        {
+            Check.Equal("dev", branch.RootElement.GetProperty("deleted").GetString(), "branch.delete 成功");
+        }
+
+        long releaseId;
+        using (var created = await Op(new { action = "release.create", owner = "tester", repo = "demo", tag = "v1.0.0", name = "首个版本", body = "说明正文", prerelease = true }))
+        {
+            var rel = created.RootElement.GetProperty("release");
+            releaseId = rel.GetProperty("id").GetInt64();
+            Check.Equal("首个版本", rel.GetProperty("name").GetString(), "release.create 标题");
+            Check.True(rel.GetProperty("prerelease").GetBoolean(), "release.create 预发布");
+        }
+        using (var updated = await Op(new { action = "release.update", owner = "tester", repo = "demo", releaseId, name = "改名后的版本", prerelease = false }))
+        {
+            var rel = updated.RootElement.GetProperty("release");
+            Check.Equal("改名后的版本", rel.GetProperty("name").GetString(), "release.update 标题");
+            Check.True(!rel.GetProperty("prerelease").GetBoolean(), "release.update 预发布取消");
+        }
+        using (var listed = await Op(new { action = "release.list", owner = "tester", repo = "demo" }))
+        {
+            Check.Equal(1, listed.RootElement.GetProperty("releases").GetArrayLength(), "release.list 数量");
+        }
+        using (var denied = await Op(new { action = "release.delete", owner = "tester", repo = "demo", releaseId }, HttpStatusCode.BadRequest))
+        {
+            Check.Equal("confirmation_required", denied.RootElement.GetProperty("error").GetProperty("code").GetString(), "缺少 confirm 拒绝删除 Release");
+        }
+        using (var deleted = await Op(new { action = "release.delete", owner = "tester", repo = "demo", releaseId, confirm = true }))
+        {
+            Check.Equal("release:" + releaseId, deleted.RootElement.GetProperty("deleted").GetString(), "release.delete 成功");
+        }
+        using (var denied = await Op(new { action = "repo.delete", owner = "tester", repo = "demo" }, HttpStatusCode.BadRequest))
+        {
+            Check.Equal("confirmation_required", denied.RootElement.GetProperty("error").GetProperty("code").GetString(), "缺少 confirm 拒绝删除仓库");
+        }
+        using (var updatedRepo = await Op(new { action = "repo.update", owner = "tester", repo = "demo", description = "回环修改描述", visibility = "private" }))
+        {
+            Check.Equal("回环修改描述", updatedRepo.RootElement.GetProperty("repository").GetProperty("description").GetString(), "repo.update 修改描述");
+            Check.Equal("private", updatedRepo.RootElement.GetProperty("repository").GetProperty("visibility").GetString(), "repo.update 修改可见性");
+        }
+        using (var deleted = await Op(new { action = "repo.delete", owner = "tester", repo = "demo", confirm = true }))
+        {
+            Check.Equal("tester/demo", deleted.RootElement.GetProperty("deleted").GetString(), "repo.delete 成功");
+        }
+        using (var unknown = await Op(new { action = "no.such.op", owner = "tester", repo = "demo" }, HttpStatusCode.BadRequest))
+        {
+            Check.Equal("invalid_args", unknown.RootElement.GetProperty("error").GetProperty("code").GetString(), "未知操作被拒绝");
+        }
+    }
+}

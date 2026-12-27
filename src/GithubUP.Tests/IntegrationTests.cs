@@ -444,7 +444,7 @@ internal static class IntegrationTests
           "dsh": { "profile": { "bundles": ["@deepseek-ai/dsh-base", "@local/dsh-github-up"] } }
         }
         """);
-        Program.WriteUtf8(Path.Combine(profileDir, "node_modules", "@local", "dsh-github-up", "package.json"), "{\"name\":\"@local/dsh-github-up\",\"version\":\"0.1.0\"}");
+        Program.WriteUtf8(Path.Combine(profileDir, "node_modules", "@local", "dsh-github-up", "package.json"), "{\"name\":\"@local/dsh-github-up\",\"version\":\"0.2.0\"}");
         var fakeExeDir = Path.Combine(root, "DeepSeek");
         Directory.CreateDirectory(Path.Combine(fakeExeDir, "resources"));
         var fakeExe = Path.Combine(fakeExeDir, "DeepSeek Harness.exe");
@@ -470,7 +470,7 @@ internal static class IntegrationTests
                 ExePath = Path.Combine(root, "GithubUP.exe"),
                 Port = 47999,
                 Secret = secret,
-                ExtensionVersion = "0.1.0",
+                ExtensionVersion = "0.2.0",
             });
             var status = mgr.GetStatus();
             Check.True(status.DshFound, "找到模拟的 DSH");

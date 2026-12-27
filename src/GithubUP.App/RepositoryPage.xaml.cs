@@ -1,0 +1,922 @@
+using System.Diagnostics;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
+using GithubUP.Core;
+
+namespace GithubUP.App;
+
+public partial class RepositoryPage : UserControl, INavigable
+{
+    private readonly MainWindow _host;
+    private readonly RepositoryService _service;
+    private readonly GitHubAdminService _admin;
+    private bool _ready;
+    private bool _busy;
+    private RepoSession? _session;
+    private EditableFile? _file;
+    private bool _isNewFile;
+    private bool _dirty;
+    private bool _settingEditor;
+    private bool _loadingList;
+    private bool _loadingBranch;
+    private string _currentDir = string.Empty;
+    private string _originalText = string.Empty;
+    private string _baseFileInfo = string.Empty;
+    private string _lastLoginAuto = string.Empty;
+    private static readonly Brush ReadOnlyBackground = new SolidColorBrush(Color.FromRgb(0xF6, 0xF7, 0xF9));
+
+    public RepositoryPage(MainWindow host)
+    {
+        InitializeComponent();
+        _host = host;
+        _service = new RepositoryService(AppHost.Accounts, AppHost.Settings);
+        _admin = new GitHubAdminService(AppHost.Accounts, AppHost.Settings);
+        AppHost.Accounts.Changed += () => Dispatcher.BeginInvoke(RefreshAccounts);
+        Loaded += (_, _) => RefreshAccounts();
+        _ready = true;
+    }
+
+    public void OnShown() => RefreshAccounts();
+
+    private void RefreshAccounts()
+    {
+        if (!_ready)
+        {
+            return;
+        }
+
+        var accounts = AppHost.Accounts.Accounts;
+        var previous = (AccountCombo.SelectedItem as AccountVm)?.Info.Id;
+        var vms = accounts.Select(a => new AccountVm(a)).ToList();
+        AccountCombo.DisplayMemberPath = "Label";
+        AccountCombo.ItemsSource = vms;
+        var pick = vms.FirstOrDefault(v => v.Info.Id == previous) ?? vms.FirstOrDefault(v => v.Info.IsDefault) ?? vms.FirstOrDefault();
+        AccountCombo.SelectedItem = pick;
+        if (pick is not null && (string.IsNullOrWhiteSpace(OwnerBox.Text) || string.Equals(OwnerBox.Text.Trim(), _lastLoginAuto, StringComparison.OrdinalIgnoreCase)))
+        {
+            OwnerBox.Text = pick.Info.Login;
+            _lastLoginAuto = pick.Info.Login;
+        }
+
+        if (accounts.Count == 0)
+        {
+            SetStatus("还没有可用账号。请先到「账号」页添加 GitHub 令牌。", true);
+        }
+        else if (StatusText.Text.StartsWith("还没有可用账号", StringComparison.Ordinal))
+        {
+            SetStatus("填写所有者、仓库名与分支（可留空），然后点击「访问仓库」。", false);
+        }
+
+        UpdateButtons();
+    }
+
+    private void AccountCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!_ready || AccountCombo.SelectedItem is not AccountVm vm)
+        {
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(OwnerBox.Text) || string.Equals(OwnerBox.Text.Trim(), _lastLoginAuto, StringComparison.OrdinalIgnoreCase))
+        {
+            OwnerBox.Text = vm.Info.Login;
+            _lastLoginAuto = vm.Info.Login;
+        }
+    }
+
+    private void SetStatus(string text, bool error = false, bool success = false)
+    {
+        StatusText.Text = text;
+        StatusText.Foreground = (Brush)FindResource(error ? "DangerBrush" : success ? "SuccessBrush" : "MutedBrush");
+    }
+
+    private void SetBusy(bool busy, string? status = null)
+    {
+        _busy = busy;
+        if (status is not null)
+        {
+            SetStatus(status, false);
+        }
+
+        UpdateButtons();
+    }
+
+    private void UpdateButtons()
+    {
+        if (!_ready)
+        {
+            return;
+        }
+
+        var hasAccount = AppHost.Accounts.Accounts.Count > 0;
+        var fileOpen = _file is not null || _isNewFile;
+        AccessButton.IsEnabled = !_busy && hasAccount;
+        RefreshButton.IsEnabled = !_busy && hasAccount;
+        var validTarget = NameValidator.ValidateOwner(OwnerBox.Text) is null && NameValidator.ValidateRepoName(RepoBox.Text) is null;
+        OpenRepoButton.IsEnabled = !_busy && (_session is not null || validTarget);
+        NewFileButton.IsEnabled = !_busy && _session is not null && !_session.IsEmpty;
+        UpButton.IsEnabled = !_busy && _session is not null && _currentDir.Length > 0;
+        RepoSettingsButton.IsEnabled = !_busy && _session is not null && hasAccount;
+        SaveButton.IsEnabled = !_busy && ((_isNewFile && !string.IsNullOrWhiteSpace(FilePathBox.Text)) || (_file is not null && _file.Editable));
+        DiscardButton.IsEnabled = !_busy && fileOpen;
+        DeleteButton.IsEnabled = !_busy && fileOpen;
+    }
+
+    private static string ShortSha(string? sha) => string.IsNullOrEmpty(sha) ? string.Empty : sha.Length <= 7 ? sha : sha[..7];
+
+    private void ShowError(string title, UploadException ex)
+    {
+        var detail = string.IsNullOrWhiteSpace(ex.Detail) ? string.Empty : "\n\n原始输出（尾部）：\n" + (ex.Detail.Length > 800 ? ex.Detail[^800..] : ex.Detail);
+        MessageBox.Show(Window.GetWindow(this), ex.Message + AppHost.Log.Redactor.Redact(detail), title, MessageBoxButton.OK, MessageBoxImage.Warning);
+    }
+
+    private static (string Owner, string Repo) OwnerRepo(RepoSession session)
+    {
+        var owner = session.Repo.Owner?.Login;
+        if (string.IsNullOrWhiteSpace(owner))
+        {
+            var slash = session.Repo.FullName.IndexOf('/');
+            owner = slash > 0 ? session.Repo.FullName[..slash] : string.Empty;
+        }
+
+        var repo = session.Repo.Name;
+        if (string.IsNullOrWhiteSpace(repo))
+        {
+            var slash = session.Repo.FullName.IndexOf('/');
+            repo = slash >= 0 ? session.Repo.FullName[(slash + 1)..] : session.Repo.FullName;
+        }
+
+        return (owner ?? string.Empty, repo);
+    }
+
+    private static string RepoSummary(RepoSession session)
+    {
+        var parts = new List<string>
+        {
+            $"{session.Repo.FullName} · {(session.Repo.Private ? "私人仓库（仅自己和被邀请的人可见）" : "公开仓库（任何人可见）")}",
+        };
+        if (!string.IsNullOrWhiteSpace(session.Repo.Description))
+        {
+            parts.Add(session.Repo.Description!);
+        }
+
+        parts.Add($"默认分支 {session.Repo.DefaultBranch}");
+        parts.Add($"当前分支 {session.Branch}");
+        if (session.IsEmpty)
+        {
+            parts.Add("空仓库：还没有任何提交");
+        }
+        else
+        {
+            parts.Add($"{session.Files.Count} 个文件");
+        }
+
+        return string.Join(" · ", parts);
+    }
+
+    private void SyncSessionToUi(RepoSession session)
+    {
+        _session = session;
+        _loadingBranch = true;
+        BranchCombo.ItemsSource = session.Branches.Select(b => b.Name).ToList();
+        BranchCombo.Text = session.Branch;
+        _loadingBranch = false;
+        SetStatus(RepoSummary(session), false, !session.IsEmpty);
+    }
+
+    private void ApplySession(RepoSession session, bool preserveEditor)
+    {
+        SyncSessionToUi(session);
+        if (!preserveEditor)
+        {
+            _currentDir = string.Empty;
+            ClearEditor();
+            RefreshDirectory();
+        }
+    }
+
+    private void RefreshDirectory()
+    {
+        if (!_ready)
+        {
+            return;
+        }
+
+        _loadingList = true;
+        try
+        {
+            if (_session is null)
+            {
+                EntryList.ItemsSource = null;
+                DirPathText.Text = "/";
+                EntryList.Visibility = Visibility.Collapsed;
+                EmptyText.Text = "填写上方信息并点击「访问仓库」。\n\n打开后，这里会列出当前文件夹里的目录与文件。";
+                EmptyText.Visibility = Visibility.Visible;
+                return;
+            }
+
+            if (_session.IsEmpty)
+            {
+                EntryList.ItemsSource = null;
+                EntryList.SelectedItem = null;
+                DirPathText.Text = "（空仓库）";
+                EntryList.Visibility = Visibility.Collapsed;
+                EmptyText.Text = "空仓库：还没有任何提交，暂时没有分支内容可以浏览或编辑。\n\n请先到「上传」页用快速上传推送第一个文件，再回来编辑。";
+                EmptyText.Visibility = Visibility.Visible;
+                return;
+            }
+
+            var entries = RepositoryTree.ListDirectory(_session.Files, _currentDir);
+            EntryList.ItemsSource = entries;
+            EntryList.SelectedItem = null;
+            DirPathText.Text = "/" + _currentDir + (_session.Truncated ? "   （目录过大，GitHub 只返回了部分内容）" : string.Empty);
+            DirPathText.ToolTip = DirPathText.Text;
+            EntryList.Visibility = entries.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+            EmptyText.Text = "这个文件夹是空的。";
+            EmptyText.Visibility = entries.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        }
+        finally
+        {
+            _loadingList = false;
+            UpdateButtons();
+        }
+    }
+
+    private void UpdateFileInfo()
+    {
+        FileInfoText.Text = _baseFileInfo + (_dirty ? "  ·  ● 有未保存的修改" : string.Empty);
+        FileInfoText.Foreground = _dirty ? (Brush)FindResource("WarnBrush") : (Brush)FindResource("MutedBrush");
+    }
+
+    private void ClearEditor()
+    {
+        _file = null;
+        _isNewFile = false;
+        _dirty = false;
+        _originalText = string.Empty;
+        _baseFileInfo = string.Empty;
+        _settingEditor = true;
+        EditorBox.Text = string.Empty;
+        _settingEditor = false;
+        EditorBox.IsReadOnly = true;
+        EditorBox.Background = Brushes.Transparent;
+        FilePathBox.IsReadOnly = true;
+        FilePathBox.Text = string.Empty;
+        EditorBox.Visibility = Visibility.Collapsed;
+        EditorPlaceholder.Visibility = Visibility.Visible;
+        EditorPlaceholder.Text = _session is null
+            ? "填写上方信息并点击「访问仓库」。\n\n打开仓库后，从左侧选择一个文件查看或编辑，或点击「新建文件」。"
+            : "从左侧选择一个文件查看或编辑，或点击「新建文件」。";
+        _baseFileInfo = string.Empty;
+        FileInfoText.Text = string.Empty;
+        FileInfoText.Foreground = (Brush)FindResource("MutedBrush");
+        FileInfoText.ToolTip = null;
+        CommitMessageBox.Text = string.Empty;
+        UpdateButtons();
+    }
+
+    private async Task<bool> ConfirmDiscardAsync()
+    {
+        if (!_dirty)
+        {
+            return true;
+        }
+
+        var answer = MessageBox.Show(Window.GetWindow(this), "当前文件有尚未保存的修改。继续操作将放弃这些修改，确定继续吗？", "未保存的修改", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No);
+        return answer == MessageBoxResult.Yes;
+    }
+
+    private void RestoreBranchText()
+    {
+        if (_session is null)
+        {
+            return;
+        }
+
+        _loadingBranch = true;
+        BranchCombo.Text = _session.Branch;
+        _loadingBranch = false;
+    }
+
+    private async void AccessButton_Click(object sender, RoutedEventArgs e) => await AccessFromFieldsAsync();
+
+    private async Task AccessFromFieldsAsync()
+    {
+        if (_busy)
+        {
+            return;
+        }
+
+        if (AppHost.Accounts.Accounts.Count == 0)
+        {
+            SetStatus("还没有可用账号。请先到「账号」页添加 GitHub 令牌。", true);
+            return;
+        }
+
+        var owner = OwnerBox.Text.Trim();
+        var repo = RepoBox.Text.Trim();
+        var branch = BranchCombo.Text.Trim();
+        var error = NameValidator.ValidateOwner(owner) ?? NameValidator.ValidateRepoName(repo);
+        if (error is null && branch.Length > 0)
+        {
+            error = NameValidator.ValidateBranchName(branch);
+        }
+
+        if (error is not null)
+        {
+            SetStatus(error, true);
+            return;
+        }
+
+        if (!await ConfirmDiscardAsync())
+        {
+            return;
+        }
+
+        var accountId = (AccountCombo.SelectedItem as AccountVm)?.Info.Id;
+        SetBusy(true, $"正在访问 {owner}/{repo}…");
+        try
+        {
+            var session = await _service.OpenAsync(accountId, owner, repo, string.IsNullOrEmpty(branch) ? null : branch);
+            ApplySession(session, preserveEditor: false);
+            SetBusy(false);
+            AppHost.Log.Info($"仓库页面打开 {owner}/{repo}@{session.Branch}（{session.Files.Count} 个文件）");
+        }
+        catch (UploadException ex)
+        {
+            SetBusy(false);
+            SetStatus(ex.Message, true);
+            ShowError("无法访问仓库", ex);
+        }
+        catch (Exception ex)
+        {
+            SetBusy(false);
+            SetStatus("无法访问仓库：" + ex.Message, true);
+            MessageBox.Show(Window.GetWindow(this), "无法访问仓库：" + ex.Message, "GithubUP", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+    }
+
+    private async void BranchCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!_ready || _loadingBranch || _busy || _session is null)
+        {
+            return;
+        }
+
+        if (BranchCombo.SelectedItem is string name && !string.IsNullOrEmpty(name) && !string.Equals(name, _session.Branch, StringComparison.Ordinal))
+        {
+            await SwitchBranchAsync(name);
+        }
+    }
+
+    private async Task SwitchBranchAsync(string name)
+    {
+        if (_session is null)
+        {
+            return;
+        }
+
+        if (!await ConfirmDiscardAsync())
+        {
+            RestoreBranchText();
+            return;
+        }
+
+        var accountId = _session.AccountId;
+        var (owner, repo) = OwnerRepo(_session);
+        SetBusy(true, $"正在切换到分支 {name}…");
+        try
+        {
+            var session = await _service.OpenAsync(accountId, owner, repo, name);
+            ApplySession(session, preserveEditor: false);
+            SetStatus($"已切换到分支 {session.Branch}。", false, true);
+            SetBusy(false);
+        }
+        catch (UploadException ex)
+        {
+            SetBusy(false);
+            RestoreBranchText();
+            SetStatus(ex.Message, true);
+            ShowError("无法切换分支", ex);
+        }
+        catch (Exception ex)
+        {
+            SetBusy(false);
+            RestoreBranchText();
+            SetStatus("切换分支失败：" + ex.Message, true);
+        }
+    }
+
+    private async void RefreshButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_busy)
+        {
+            return;
+        }
+
+        if (_session is null)
+        {
+            await AccessFromFieldsAsync();
+            return;
+        }
+
+        if (!await ConfirmDiscardAsync())
+        {
+            return;
+        }
+
+        var reopen = _isNewFile ? null : _file?.Path;
+        var dir = _currentDir;
+        SetBusy(true, "正在刷新仓库…");
+        try
+        {
+            var updated = await _service.RefreshAsync(_session);
+            SyncSessionToUi(updated);
+            _currentDir = dir;
+            _dirty = false;
+            if (reopen is not null)
+            {
+                RefreshDirectory();
+                var ok = await OpenFileInternalAsync(reopen, keepBusy: true);
+                SetBusy(false);
+                if (ok)
+                {
+                    SetStatus($"已刷新（分支 {_session.Branch}，{_session.Files.Count} 个文件）。", false, true);
+                }
+            }
+            else
+            {
+                ClearEditor();
+                RefreshDirectory();
+                SetBusy(false);
+                SetStatus($"已刷新（分支 {_session.Branch}，{_session.Files.Count} 个文件）。", false, true);
+            }
+        }
+        catch (UploadException ex)
+        {
+            SetBusy(false);
+            SetStatus(ex.Message, true);
+            ShowError("刷新失败", ex);
+        }
+        catch (Exception ex)
+        {
+            SetBusy(false);
+            SetStatus("刷新失败：" + ex.Message, true);
+        }
+    }
+
+    private void OpenRepoButton_Click(object sender, RoutedEventArgs e)
+    {
+        string? url = null;
+        if (_file?.HtmlUrl is { Length: > 0 } fileUrl)
+        {
+            url = fileUrl;
+        }
+        else if (_session is not null)
+        {
+            url = _session.Repo.HtmlUrl;
+        }
+        else if (NameValidator.ValidateOwner(OwnerBox.Text) is null && NameValidator.ValidateRepoName(RepoBox.Text) is null)
+        {
+            url = $"https://github.com/{OwnerBox.Text.Trim()}/{RepoBox.Text.Trim()}";
+        }
+
+        if (string.IsNullOrWhiteSpace(url))
+        {
+            return;
+        }
+
+        try
+        {
+            Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(Window.GetWindow(this), "无法打开浏览器：" + ex.Message, "GithubUP", MessageBoxButton.OK, MessageBoxImage.Information);
+        }
+    }
+
+    private async void EntryList_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_loadingList || _busy || !_ready)
+        {
+            return;
+        }
+
+        if (EntryList.SelectedItem is not RepoTreeEntry entry)
+        {
+            return;
+        }
+
+        if (entry.IsDirectory)
+        {
+            _loadingList = true;
+            EntryList.SelectedItem = null;
+            _loadingList = false;
+            _currentDir = entry.Path;
+            RefreshDirectory();
+            return;
+        }
+
+        if (_busy)
+        {
+            return;
+        }
+
+        if (!await ConfirmDiscardAsync())
+        {
+            _loadingList = true;
+            EntryList.SelectedItem = null;
+            _loadingList = false;
+            return;
+        }
+
+        var ok = await OpenFileInternalAsync(entry.Path);
+        if (!ok)
+        {
+            _loadingList = true;
+            EntryList.SelectedItem = null;
+            _loadingList = false;
+        }
+    }
+
+    private async Task<bool> OpenFileInternalAsync(string path, bool keepBusy = false)
+    {
+        if (_session is null)
+        {
+            return false;
+        }
+
+        if (!keepBusy)
+        {
+            SetBusy(true, $"正在读取 {path}…");
+        }
+
+        try
+        {
+            var file = await _service.ReadFileAsync(_session, path);
+            _file = file;
+            _isNewFile = false;
+            _dirty = false;
+            var display = file.Editable
+                ? file.Text
+                : (file.ReadOnlyReason ?? "只读文件") + "\n\n（只读：不能在这里编辑；可点击「在浏览器打开」查看或下载。）";
+            _originalText = display;
+            _settingEditor = true;
+            FilePathBox.IsReadOnly = true;
+            FilePathBox.Text = file.Path;
+            EditorBox.Text = display;
+            EditorBox.IsReadOnly = !file.Editable;
+            EditorBox.Background = file.Editable ? Brushes.White : ReadOnlyBackground;
+            _settingEditor = false;
+            EditorBox.Visibility = Visibility.Visible;
+            EditorPlaceholder.Visibility = Visibility.Collapsed;
+            _baseFileInfo = $"分支 {_session.Branch} · {TaskManager.FormatBytes(file.Size)} · SHA {ShortSha(file.Sha)} · {(file.Editable ? "可编辑" : "只读")}";
+            FileInfoText.ToolTip = file.ReadOnlyReason;
+            UpdateFileInfo();
+            CommitMessageBox.Text = $"更新 {file.Path}";
+            if (!keepBusy)
+            {
+                SetBusy(false);
+            }
+
+            if (!file.Editable)
+            {
+                SetStatus(file.ReadOnlyReason ?? "只读文件。", false);
+            }
+
+            return true;
+        }
+        catch (UploadException ex)
+        {
+            _file = null;
+            if (!keepBusy)
+            {
+                SetBusy(false);
+                SetStatus(ex.Message, true);
+                UpdateButtons();
+                ShowError("无法打开文件", ex);
+            }
+            else
+            {
+                SetStatus(ex.Message, true);
+            }
+
+            return false;
+        }
+        catch (Exception ex)
+        {
+            _file = null;
+            if (!keepBusy)
+            {
+                SetBusy(false);
+            }
+
+            SetStatus("读取文件失败：" + ex.Message, true);
+            UpdateButtons();
+            return false;
+        }
+    }
+
+    private async void NewFileButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_busy || _session is null || _session.IsEmpty)
+        {
+            return;
+        }
+
+        if (!await ConfirmDiscardAsync())
+        {
+            return;
+        }
+
+        BeginNewFile();
+    }
+
+    private void BeginNewFile()
+    {
+        if (_session is null)
+        {
+            return;
+        }
+
+        var dir = RepositoryTree.Combine(_currentDir, string.Empty);
+        _file = null;
+        _isNewFile = true;
+        _dirty = false;
+        _originalText = string.Empty;
+        _settingEditor = true;
+        FilePathBox.IsReadOnly = false;
+        FilePathBox.Text = dir.Length > 0 ? dir + "/" : string.Empty;
+        EditorBox.Text = string.Empty;
+        EditorBox.IsReadOnly = false;
+        EditorBox.Background = Brushes.White;
+        _settingEditor = false;
+        EditorBox.Visibility = Visibility.Visible;
+        EditorPlaceholder.Visibility = Visibility.Collapsed;
+        _baseFileInfo = $"新文件（尚未提交）· 分支 {_session.Branch} · 保存后会出现在仓库里";
+        FileInfoText.ToolTip = null;
+        UpdateFileInfo();
+        CommitMessageBox.Text = "新建文件";
+        SetStatus("输入仓库内的相对路径（可用 / 创建子目录）与内容，然后点击「保存并提交」。", false);
+        UpdateButtons();
+        FilePathBox.Focus();
+        FilePathBox.CaretIndex = FilePathBox.Text.Length;
+    }
+
+    private void UpButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_busy || _session is null || _currentDir.Length == 0)
+        {
+            return;
+        }
+
+        _currentDir = RepositoryTree.ParentPath(_currentDir);
+        RefreshDirectory();
+    }
+
+    private void FilePathBox_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (_ready && !_settingEditor)
+        {
+            UpdateButtons();
+        }
+    }
+
+    private void EditorBox_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (!_ready || _settingEditor || _busy)
+        {
+            return;
+        }
+
+        if (_file is null && !_isNewFile)
+        {
+            return;
+        }
+
+        _dirty = !string.Equals(EditorBox.Text, _originalText, StringComparison.Ordinal);
+        UpdateFileInfo();
+        UpdateButtons();
+    }
+
+    private void DiscardButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_busy)
+        {
+            return;
+        }
+
+        if (_isNewFile)
+        {
+            ClearEditor();
+            SetStatus("已放弃新建文件。", false);
+            return;
+        }
+
+        if (_file is not null)
+        {
+            _settingEditor = true;
+            EditorBox.Text = _originalText;
+            _settingEditor = false;
+            _dirty = false;
+            UpdateFileInfo();
+            UpdateButtons();
+            SetStatus($"已放弃对 {_file.Path} 的未保存修改。", false);
+        }
+    }
+
+    private async void SaveButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_busy || _session is null)
+        {
+            return;
+        }
+
+        if (!_isNewFile && _file is null)
+        {
+            return;
+        }
+
+        if (_file is not null && !_file.Editable)
+        {
+            SetStatus("当前文件是只读的，不能保存修改。", true);
+            return;
+        }
+
+        string normalized;
+        try
+        {
+            normalized = RepositoryService.NormalizeRepoPath(FilePathBox.Text);
+        }
+        catch (UploadException ex)
+        {
+            SetStatus(ex.Message, true);
+            return;
+        }
+
+        if (!_isNewFile && !string.Equals(normalized, _file!.Path, StringComparison.Ordinal))
+        {
+            SetStatus("已有文件不能直接改名；请用「新建文件」保存到新的路径。", true);
+            return;
+        }
+
+        var creating = _isNewFile;
+        var existingSha = creating ? null : _file!.Sha;
+        var branch = _session.Branch;
+        SetBusy(true, creating ? $"正在创建 {normalized}…" : $"正在保存 {normalized}…");
+        FileCommitOutcome? outcome = null;
+        try
+        {
+            outcome = await _service.SaveFileAsync(_session, normalized, EditorBox.Text, existingSha, CommitMessageBox.Text);
+            _dirty = false;
+            AppHost.Log.Info($"仓库页面{(outcome.Action == "created" ? "创建" : "更新")} {_session.Repo.FullName}@{branch}:{normalized} 提交 {ShortSha(outcome.CommitSha)}");
+            var updated = await _service.RefreshAsync(_session);
+            SyncSessionToUi(updated);
+            _currentDir = RepositoryTree.ParentPath(normalized);
+            RefreshDirectory();
+            var ok = await OpenFileInternalAsync(normalized, keepBusy: true);
+            SetBusy(false);
+            if (ok)
+            {
+                SetStatus($"{(creating ? "已创建" : "已保存")} {normalized} · 提交 {ShortSha(outcome.CommitSha)}（分支 {_session.Branch}）", false, true);
+            }
+            else
+            {
+                SetStatus($"已提交 {ShortSha(outcome.CommitSha)}，但重新打开 {normalized} 失败，请点击「刷新」。", true);
+            }
+        }
+        catch (UploadException ex)
+        {
+            SetBusy(false);
+            if (outcome is not null && !string.IsNullOrEmpty(outcome.CommitSha))
+            {
+                SetStatus($"已提交 {ShortSha(outcome.CommitSha)}，但刷新列表失败：{ex.Message} 请点击「刷新」。", true);
+            }
+            else
+            {
+                SetStatus(ex.Message, true);
+                ShowError("保存失败", ex);
+            }
+        }
+        catch (Exception ex)
+        {
+            SetBusy(false);
+            SetStatus(outcome is not null ? $"已提交 {ShortSha(outcome.CommitSha)}，但刷新失败：{ex.Message}" : "保存失败：" + ex.Message, true);
+        }
+    }
+
+    private async void DeleteButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_busy || _session is null)
+        {
+            return;
+        }
+
+        if (_isNewFile)
+        {
+            ClearEditor();
+            SetStatus("已放弃尚未提交的新文件。", false);
+            return;
+        }
+
+        if (_file is null)
+        {
+            return;
+        }
+
+        var path = _file.Path;
+        var sha = _file.Sha;
+        var branch = _session.Branch;
+        var answer = MessageBox.Show(Window.GetWindow(this),
+            $"删除仓库中的文件 {path}？\n\n将在分支 {branch} 上创建一次删除提交（提交说明使用下方输入框）。删除后可在 GitHub 历史中恢复。",
+            "删除文件", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No);
+        if (answer != MessageBoxResult.Yes)
+        {
+            return;
+        }
+
+        SetBusy(true, $"正在删除 {path}…");
+        FileCommitOutcome? outcome = null;
+        try
+        {
+            outcome = await _service.DeleteFileAsync(_session, path, sha, CommitMessageBox.Text);
+            _dirty = false;
+            AppHost.Log.Info($"仓库页面删除 {_session.Repo.FullName}@{branch}:{path} 提交 {ShortSha(outcome.CommitSha)}");
+            var updated = await _service.RefreshAsync(_session);
+            SyncSessionToUi(updated);
+            _currentDir = RepositoryTree.ParentPath(path);
+            ClearEditor();
+            RefreshDirectory();
+            SetBusy(false);
+            SetStatus($"已删除 {path} · 提交 {ShortSha(outcome.CommitSha)}（分支 {_session.Branch}）", false, true);
+        }
+        catch (UploadException ex)
+        {
+            SetBusy(false);
+            if (outcome is not null && !string.IsNullOrEmpty(outcome.CommitSha))
+            {
+                SetStatus($"已提交删除 {ShortSha(outcome.CommitSha)}，但刷新列表失败：{ex.Message} 请点击「刷新」。", true);
+            }
+            else
+            {
+                SetStatus(ex.Message, true);
+                ShowError("删除失败", ex);
+            }
+        }
+        catch (Exception ex)
+        {
+            SetBusy(false);
+            SetStatus(outcome is not null ? $"已提交删除 {ShortSha(outcome.CommitSha)}，但刷新失败：{ex.Message}" : "删除失败：" + ex.Message, true);
+        }
+    }
+
+    private async void RepoSettingsButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_busy || _session is null)
+        {
+            return;
+        }
+
+        if (AppHost.Accounts.Accounts.Count == 0)
+        {
+            SetStatus("还没有可用账号。请先到「账号」页添加 GitHub 令牌。", true);
+            return;
+        }
+
+        var dialog = new RepositorySettingsDialog(_admin, _session.AccountId, _session.Repo) { Owner = Window.GetWindow(this) };
+        var ok = dialog.ShowDialog() == true;
+        if (!ok)
+        {
+            return;
+        }
+
+        if (dialog.Deleted)
+        {
+            var deletedName = _session.Repo.FullName;
+            _session = null;
+            _file = null;
+            _isNewFile = false;
+            _dirty = false;
+            _loadingBranch = true;
+            BranchCombo.ItemsSource = null;
+            BranchCombo.Text = string.Empty;
+            _loadingBranch = false;
+            _currentDir = string.Empty;
+            ClearEditor();
+            RefreshDirectory();
+            SetStatus($"已永久删除仓库 {deletedName}。GitHub 上的这个仓库及其分支、Releases 不再存在，本机文件不受影响。", false, true);
+            AppHost.Log.Info($"仓库页面删除仓库 {deletedName}");
+            return;
+        }
+
+        if (dialog.UpdatedRepo is not null && _session is not null)
+        {
+            _session.Repo = dialog.UpdatedRepo;
+            SyncSessionToUi(_session);
+            SetStatus("仓库设置已更新 · " + RepoSummary(_session), false, true);
+            AppHost.Log.Info($"仓库页面更新仓库设置 {_session.Repo.FullName}");
+        }
+    }
+}

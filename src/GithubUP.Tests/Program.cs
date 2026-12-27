@@ -29,6 +29,7 @@ internal static class Program
         var tests = new List<(string Name, Func<Task> Run)>();
         UnitTests.Register((name, run) => tests.Add((name, run)));
         IntegrationTests.Register((name, run) => tests.Add((name, run)));
+        RepositoryTests.Register((name, run) => tests.Add((name, run)));
 
         var passed = 0;
         var failed = 0;
