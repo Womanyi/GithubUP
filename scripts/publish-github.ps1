@@ -71,6 +71,10 @@ if (-not $branch) { $branch = 'main' }
 
 # 2. 推送源码（用我们自己的 AskPass 把令牌交给本次 git 子进程，不写进 git 配置）
 if (-not $SkipSource) {
+    # PowerShell 5.1 会把原生命令写到 stderr 的正常进度（git clone/push 等）当成错误记录；
+    # 这一段临时放宽，改为逐个检查 $LASTEXITCODE。REST 部分仍然保持 Stop。
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
     $gitExe = $env:GITHUBUP_GIT_PATH
     if (-not $gitExe -or -not (Test-Path $gitExe)) {
         $candidates = @(
@@ -159,6 +163,7 @@ if (-not $SkipSource) {
         Remove-Item Env:GCM_INTERACTIVE -ErrorAction SilentlyContinue
         if ($dotnetRootInjected) { Remove-Item Env:DOTNET_ROOT -ErrorAction SilentlyContinue }
         Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue
+        $ErrorActionPreference = $prevEap
     }
 }
 
