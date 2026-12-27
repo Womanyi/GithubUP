@@ -46,6 +46,7 @@ public partial class UploadPage : UserControl, INavigable
         _host = host;
         SelectionList.ItemsSource = _items;
         AppHost.Tasks.StateChanged += OnTaskStateChanged;
+        RepoPicker.RepositoryPicked += OnRepositoryPicked;
         _ready = true;
     }
 
@@ -96,6 +97,7 @@ public partial class UploadPage : UserControl, INavigable
         AccountCombo.ItemsSource = vms;
         var pick = vms.FirstOrDefault(v => v.Info.Id == previous) ?? vms.FirstOrDefault(v => v.Info.IsDefault) ?? vms.FirstOrDefault();
         AccountCombo.SelectedItem = pick;
+        RepoPicker.SetAccount(pick?.Info.Id);
         if (pick is not null && (string.IsNullOrWhiteSpace(OwnerBox.Text) || string.Equals(OwnerBox.Text.Trim(), _lastLoginAuto, StringComparison.OrdinalIgnoreCase)))
         {
             OwnerBox.Text = pick.Info.Login;
@@ -117,6 +119,22 @@ public partial class UploadPage : UserControl, INavigable
             OwnerBox.Text = vm.Info.Login;
             _lastLoginAuto = vm.Info.Login;
         }
+
+        RepoPicker.SetAccount(vm.Info.Id);
+    }
+
+    private void OnRepositoryPicked(object? sender, RepoPickedEventArgs e)
+    {
+        var repo = e.Repo;
+        OwnerBox.Text = repo.Owner?.Login ?? repo.FullName.Split('/').FirstOrDefault() ?? string.Empty;
+        RepoBox.Text = repo.Name;
+        _lastLoginAuto = OwnerBox.Text.Trim();
+        if (_mode == UploadMode.Quick && !string.IsNullOrWhiteSpace(repo.DefaultBranch))
+        {
+            BranchBox.Text = repo.DefaultBranch;
+        }
+
+        RefreshPlan();
     }
 
     private void Mode_Click(object sender, RoutedEventArgs e)
@@ -379,6 +397,13 @@ public partial class UploadPage : UserControl, INavigable
         if (plan.SensitiveFiles.Count > 0)
         {
             warnings.Add("发现疑似密钥或证书文件：" + string.Join("、", plan.SensitiveFiles.Take(5)) + (plan.SensitiveFiles.Count > 5 ? " 等" : string.Empty) + "。开始上传前会再次询问，默认不上传。");
+        }
+
+        if (plan.HasConvertedNames)
+        {
+            var converted = plan.Files.Where(f => !string.Equals(f.RelativePath, f.OriginalRelativePath, StringComparison.Ordinal)).ToList();
+            var samples = converted.Take(4).Select(f => $"{f.OriginalRelativePath} → {f.RelativePath}");
+            warnings.Add($"中文文件名将转换为英文全拼后上传到远端（本地源文件与文件夹保持不变）：{string.Join("；", samples)}" + (converted.Count > 4 ? $" 等 {converted.Count} 个" : string.Empty));
         }
 
         if (_mode == UploadMode.Quick && plan.LargeFilesForLfs.Count > 0)

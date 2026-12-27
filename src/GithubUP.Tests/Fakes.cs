@@ -89,6 +89,9 @@ internal sealed class FakeGitHubApi : IGitHubApi
     public List<string> DeletedNames { get; } = new();
     public Func<CancellationToken, Task>? GetRepoHook { get; set; }
     public List<string> Calls { get; } = new();
+    /// <summary>测试用：模拟列表缓存延迟，这些名字在第一次 ListAssets 时不可见，但上传时已存在会触发 already_exists。</summary>
+    public HashSet<string> HiddenOnFirstList { get; } = new(StringComparer.OrdinalIgnoreCase);
+    private int _listAssetsCalls;
     private long _nextId = 5000;
 
     public GitHubRepo SeedRepo(string owner, string repo, bool isPrivate = false)
@@ -155,7 +158,14 @@ internal sealed class FakeGitHubApi : IGitHubApi
     public Task<List<GitHubAsset>> ListReleaseAssetsAsync(string token, string owner, string repo, long releaseId, CancellationToken ct)
     {
         Calls.Add("ListAssets");
-        return Task.FromResult(Assets.TryGetValue(releaseId, out var list) ? list.ToList() : new List<GitHubAsset>());
+        _listAssetsCalls++;
+        var list = Assets.TryGetValue(releaseId, out var found) ? found.ToList() : new List<GitHubAsset>();
+        if (_listAssetsCalls == 1 && HiddenOnFirstList.Count > 0)
+        {
+            list = list.Where(a => !HiddenOnFirstList.Contains(a.Name)).ToList();
+        }
+
+        return Task.FromResult(list);
     }
 
     public Task DeleteReleaseAssetAsync(string token, string owner, string repo, long assetId, CancellationToken ct)
@@ -190,6 +200,11 @@ internal sealed class FakeGitHubApi : IGitHubApi
         {
             list = new List<GitHubAsset>();
             Assets[releaseId] = list;
+        }
+
+        if (list.Any(a => string.Equals(a.Name, assetName, StringComparison.OrdinalIgnoreCase)))
+        {
+            throw new UploadException("release_asset_exists", $"Release 附件已存在同名文件：{assetName}（GitHub 返回 ReleaseAsset already_exists）。", "Validation Failed: ReleaseAsset already_exists name");
         }
 
         list.Add(asset);
@@ -680,6 +695,12 @@ internal sealed class FakeRepositoryApi : IGitHubAdminApi
         }
 
         await destination.FlushAsync(ct).ConfigureAwait(false);
+    }
+
+    public Task<List<GitHubRepo>> ListRepositoriesAsync(string token, CancellationToken ct)
+    {
+        Calls.Add("ListRepositories");
+        return Task.FromResult(_repos.Values.Select(s => s.Repo).OrderByDescending(r => r.FullName, StringComparer.OrdinalIgnoreCase).ToList());
     }
 
     public Task<GitHubRepo> UpdateRepoAsync(string token, string owner, string repo, IDictionary<string, object?> fields, CancellationToken ct)

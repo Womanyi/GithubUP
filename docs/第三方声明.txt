@@ -1,5 +1,5 @@
 GithubUP · 第三方与资源版权声明
-版本：随 GithubUP 0.5.0 发布（2026-12-27）
+版本：随 GithubUP 0.6.0 发布（2026-12-27）
 开发者：ManYi（LuLu）　womanyi2023@outlook.com
 
 GithubUP 本身按 GPL-3.0-or-later 发布，版权所有 © 2026 ManYi（LuLu）。
@@ -33,16 +33,22 @@ GithubUP 本身按 GPL-3.0-or-later 发布，版权所有 © 2026 ManYi（LuLu�
    - 许可证：GNU LGPL 2.1 及 BSD 3-clause（详见 docs\third-party\7zip-License.txt）。
    - 用途：GithubUP 安装包与绿色包在 tools\7z\ 目录内置 7z.exe 与 7z.dll（并附 License.txt）：当单个文件超过 2GB 时（Release 附件，或 Git 快速上传/仓库页上传中的单个超大文件），程序调用内置 7-Zip 以仅存储（-mx=0）方式只把这个文件生成每卷 2000MB 的 .7z.001/.7z.002… 分卷后再上传；其他文件保持原格式。不会调用用户系统上安装的 7-Zip。开发/发布阶段另外使用 7-Zip 把绿色版目录打包为 .7z 发行文件。
 
-6. DeepSeek Harness（DSH）
+6. TinyPinyin.Net / TinyPinyin
+   - 权利人：TinyPinyin.Net 作者 Jay.M.Hu 及 TinyPinyin 项目贡献者（核心算法来自 https://github.com/promeG/TinyPinyin）。
+   - 许可证：MIT License（Copyright (c) 2017 Jay.M.Hu；完整文本见 docs\third-party\TinyPinyin-LICENSE.txt 与源码目录 src\third-party\TinyPinyin\LICENSE.txt）。
+   - 用途：GithubUP 内置 TinyPinyin.dll（1.0.2，netstandard2.0），用于把上传到 GitHub / Release 的远端文件名中的中文汉字转换为小写无声调全拼（例如 发布说明.txt → fabushuoming.txt）。不修改本地源文件；转换后若重名由计划阶段拒绝。
+   - 项目地址：https://github.com/hstarorg/TinyPinyin.Net （NuGet 包 TinyPinyin.Net 1.0.2）。
+
+7. DeepSeek Harness（DSH）
    - 权利人：DeepSeek（及相关贡献者）。
    - 用途：Dsh-GitHub-UP 是一个可选的第三方本地插件，通过 DeepSeek Harness 桌面版提供的插件管理入口登记到当前用户当前配置，界面显示名 Dsh-GitHub-UP，包名 @local/dsh-github-up，插件行 id dsh-github-up。它不冒充官方插件，不修改 DSH 安装目录中的官方文件，也不随主程序自动启用。
    - 兼容声明：engines.dsh 为 ^0.4.0-rc.1，对应制作时本机运行版本 0.4.0-rc.1。DSH 本体未包含在 GithubUP 的发布物中，其许可证与版权归其权利人所有。
 
-7. 字体与界面图形
+8. 字体与界面图形
    - 界面使用 Windows 系统自带的「微软雅黑 UI」「Segoe UI」与「Consolas」字体，不重新分发字体文件。
    - GithubUP 图标、Dsh-GitHub-UP 图标（app.ico / app-icon.png / icon.svg）与界面配色为本项目原创，随 GPL-3.0 发布。
 
-8. 其它
+9. 其它
    - Microsoft、Windows、.NET 是 Microsoft Corporation 的商标；Git 是 Software Freedom Conservancy 的商标；其它名称与商标归各自所有者。
    - 本软件不包含任何仿冒官方身份、绕过授权、窃取凭据或规避付费的组件。所有网络请求的目的地址与本地回环端口均可在源码中审查。
    - 如你是某第三方成果的权利人并认为本声明或使用方式有不当之处，请通过 womanyi2023@outlook.com 联系以便更正。

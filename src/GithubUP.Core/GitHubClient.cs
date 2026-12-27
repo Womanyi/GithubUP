@@ -24,8 +24,21 @@ public sealed class GitHubRepo
     [JsonPropertyName("homepage")] public string? Homepage { get; set; }
     [JsonPropertyName("archived")] public bool Archived { get; set; }
     [JsonPropertyName("private")] public bool Private { get; set; }
+    [JsonPropertyName("fork")] public bool Fork { get; set; }
+    [JsonPropertyName("visibility")] public string? Visibility { get; set; }
+    [JsonPropertyName("updated_at")] public DateTimeOffset? UpdatedAt { get; set; }
+    [JsonPropertyName("permissions")] public GitHubRepoPermissions? Permissions { get; set; }
     [JsonPropertyName("default_branch")] public string DefaultBranch { get; set; } = "main";
     [JsonPropertyName("owner")] public GitHubOwner? Owner { get; set; }
+}
+
+public sealed class GitHubRepoPermissions
+{
+    [JsonPropertyName("admin")] public bool Admin { get; set; }
+    [JsonPropertyName("maintain")] public bool Maintain { get; set; }
+    [JsonPropertyName("push")] public bool Push { get; set; }
+    [JsonPropertyName("triage")] public bool Triage { get; set; }
+    [JsonPropertyName("pull")] public bool Pull { get; set; }
 }
 
 public sealed class GitHubOwner
@@ -184,6 +197,8 @@ public sealed class GitTreeUploadEntry
 /// <summary>仓库设置、分支与 Release 管理所需的扩展接口。</summary>
 public interface IGitHubAdminApi : IGitHubRepositoryApi
 {
+    /// <summary>当前账号可访问的仓库（含自己的、协作者与组织成员仓库，含私人仓库），按最近更新排序。</summary>
+    Task<List<GitHubRepo>> ListRepositoriesAsync(string token, CancellationToken ct);
     Task<GitHubRepo> UpdateRepoAsync(string token, string owner, string repo, IDictionary<string, object?> fields, CancellationToken ct);
     Task DeleteRepoAsync(string token, string owner, string repo, CancellationToken ct);
     Task<GitHubBranch> CreateBranchAsync(string token, string owner, string repo, string branchName, string fromSha, CancellationToken ct);
@@ -294,6 +309,24 @@ public sealed class GitHubClient : IGitHubApi, IGitHubRepositoryApi, IGitHubAdmi
         }
 
         return doc!.RootElement.Deserialize<GitHubRepo>(JsonOpts);
+    }
+
+    public async Task<List<GitHubRepo>> ListRepositoriesAsync(string token, CancellationToken ct)
+    {
+        var all = new List<GitHubRepo>();
+        for (var page = 1; page <= 20; page++)
+        {
+            var path = $"/user/repos?per_page=100&page={page}&sort=updated&affiliation=owner,collaborator,organization_member&visibility=all";
+            using var doc = await SendJsonAsync(HttpMethod.Get, path, token, null, ct, HttpStatusCode.OK).ConfigureAwait(false);
+            var items = doc.RootElement.Deserialize<List<GitHubRepo>>(JsonOpts) ?? new List<GitHubRepo>();
+            all.AddRange(items);
+            if (items.Count < 100)
+            {
+                break;
+            }
+        }
+
+        return all.Where(r => !string.IsNullOrWhiteSpace(r.FullName)).GroupBy(r => r.FullName, StringComparer.OrdinalIgnoreCase).Select(g => g.First()).ToList();
     }
 
     public async Task<GitHubRepo> CreateRepoAsync(string token, string owner, string name, bool isPrivate, bool ownerIsOrganization, CancellationToken ct)
@@ -990,6 +1023,13 @@ public sealed class GitHubClient : IGitHubApi, IGitHubRepositoryApi, IGitHubAdmi
         var text = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
         if (!response.IsSuccessStatusCode)
         {
+            if (response.StatusCode == HttpStatusCode.UnprocessableEntity &&
+                text.Contains("already_exists", StringComparison.OrdinalIgnoreCase) &&
+                text.Contains("ReleaseAsset", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new UploadException("release_asset_exists", $"Release 附件已存在同名文件：{assetName}（GitHub 返回 ReleaseAsset already_exists）。", text);
+            }
+
             throw MapError(response.StatusCode, text, response.Headers, response.Content.Headers);
         }
 

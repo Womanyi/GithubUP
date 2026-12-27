@@ -34,6 +34,7 @@ public partial class RepositoryPage : UserControl, INavigable
         _admin = new GitHubAdminService(AppHost.Accounts, AppHost.Settings);
         AppHost.Accounts.Changed += () => Dispatcher.BeginInvoke(RefreshAccounts);
         Loaded += (_, _) => RefreshAccounts();
+        RepoPicker.RepositoryPicked += OnRepositoryPicked;
         _ready = true;
     }
 
@@ -53,6 +54,7 @@ public partial class RepositoryPage : UserControl, INavigable
         AccountCombo.ItemsSource = vms;
         var pick = vms.FirstOrDefault(v => v.Info.Id == previous) ?? vms.FirstOrDefault(v => v.Info.IsDefault) ?? vms.FirstOrDefault();
         AccountCombo.SelectedItem = pick;
+        RepoPicker.SetAccount(pick?.Info.Id);
         if (pick is not null && (string.IsNullOrWhiteSpace(OwnerBox.Text) || string.Equals(OwnerBox.Text.Trim(), _lastLoginAuto, StringComparison.OrdinalIgnoreCase)))
         {
             OwnerBox.Text = pick.Info.Login;
@@ -83,6 +85,18 @@ public partial class RepositoryPage : UserControl, INavigable
             OwnerBox.Text = vm.Info.Login;
             _lastLoginAuto = vm.Info.Login;
         }
+
+        RepoPicker.SetAccount(vm.Info.Id);
+    }
+
+    private void OnRepositoryPicked(object? sender, RepoPickedEventArgs e)
+    {
+        var repo = e.Repo;
+        OwnerBox.Text = repo.Owner?.Login ?? repo.FullName.Split('/').FirstOrDefault() ?? string.Empty;
+        RepoBox.Text = repo.Name;
+        _lastLoginAuto = OwnerBox.Text.Trim();
+        SetStatus($"已选择仓库 {repo.FullName}（默认分支 {repo.DefaultBranch}），点击「访问仓库」即可打开。", false);
+        UpdateButtons();
     }
 
     private void SetStatus(string text, bool error = false, bool success = false)
@@ -1148,6 +1162,17 @@ public partial class RepositoryPage : UserControl, INavigable
             var answer = MessageBox.Show(Window.GetWindow(this),
                 $"目标位置已有 {preview.OverwrittenPaths.Count} 个同名文件，本次上传会覆盖它们：\n  {list}{more}\n\n目标：{_session.Repo.FullName} @ {_session.Branch} · {dirLabel}\n将作为一次提交推送。确定覆盖并上传吗？",
                 "确认覆盖并上传", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No);
+            if (answer != MessageBoxResult.Yes) return;
+        }
+
+        if (plan.HasConvertedNames)
+        {
+            var converted = plan.Files.Where(f => !string.Equals(f.RelativePath, f.OriginalRelativePath, StringComparison.Ordinal)).ToList();
+            var samples = converted.Take(6).Select(f => $"{f.OriginalRelativePath}  →  {f.RelativePath}");
+            var convertedMore = converted.Count > 6 ? $"\n  …等 {converted.Count} 个" : string.Empty;
+            var answer = MessageBox.Show(Window.GetWindow(this),
+                $"以下中文文件名将转换为英文全拼（小写、无声调）后上传到远端，本地文件与文件夹不会被修改：\n  {string.Join("\n  ", samples)}{convertedMore}\n\n目标：{_session.Repo.FullName} @ {_session.Branch} · {dirLabel}\n仍要继续吗？",
+                "中文文件名转英文全拼", MessageBoxButton.YesNo, MessageBoxImage.Information, MessageBoxResult.Yes);
             if (answer != MessageBoxResult.Yes) return;
         }
 

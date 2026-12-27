@@ -27,6 +27,8 @@ internal static class UnitTests
         add("规划器：超过阈值进入 Git LFS、超过 2GB 拒绝、关闭 LFS 时拒绝", PlannerLfs);
         add("规划器：Git 上传只有单个文件超过分卷阈值才进入 LargeFilesForSplit，其余走 LFS 或原样", PlannerGitSplit);
         add("规划器：Release 文件夹展开为原文件附件、忽略规则与附件重名冲突", PlannerReleaseNonMerged);
+        add("中文文件名转换：仅汉字转小写全拼，ASCII、扩展名、空格与符号原样，路径逐段转换", PinyinNameConversion);
+        add("中文文件名冲突：同音字或与英文名转全拼后重名时计划拒绝，不覆盖", PinyinCollision);
         add("GitHub API：Git LFS Batch 请求与上传对象（认证、头、进度、权限错误映射）", GitHubLfsClient);
         add("分卷服务：超过阈值生成仅存储 7z 分卷（Method=Copy、每卷上限、连续命名、可还原）", SplitArchiveStoreOnly);
         add("GitHub API：下载仓库文件（raw blob）与 Git LFS 下载对象", GitHubDownloadClient);
@@ -141,14 +143,14 @@ internal static class UnitTests
         });
         Check.True(plan.Errors.Count == 0, "不应有错误：" + string.Join("；", plan.Errors));
         Check.True(plan.IsValid, "计划应有效");
-        Check.True(plan.IncludedPaths.Contains("资料夹/a.txt"), "保留文件夹名与内部结构");
-        Check.True(plan.IncludedPaths.Contains("资料夹/子目录/说明.md"), "中文子路径");
-        Check.True(plan.IncludedPaths.Contains("散文件.txt"), "散落文件放在根上");
-        Check.True(plan.GeneratedPaths.Contains("资料夹/空目录/再一层/.gitkeep"), "嵌套空目录生成 .gitkeep");
+        Check.True(plan.IncludedPaths.Contains("ziliaojia/a.txt"), "中文文件夹名转全拼，保留内部结构");
+        Check.True(plan.IncludedPaths.Contains("ziliaojia/zimulu/shuoming.md"), "中文子路径");
+        Check.True(plan.IncludedPaths.Contains("sanwenjian.txt"), "散落文件放在根上");
+        Check.True(plan.GeneratedPaths.Contains("ziliaojia/kongmulu/zaiyiceng/.gitkeep"), "嵌套空目录生成 .gitkeep");
         Check.Equal(1, plan.GeneratedPaths.Count, "只有真正为空的叶子目录生成 .gitkeep，并把父目录一起留在 Git 里");
         Check.Equal(2, plan.IgnoredCount, "node_modules 下 1 个文件与 1 个 *.user 被忽略");
         Check.Equal(1, plan.SensitiveFiles.Count, "id_rsa 被标记为疑似密钥");
-        Check.True(plan.SensitiveFiles.Contains("资料夹/id_rsa"), "敏感文件路径");
+        Check.True(plan.SensitiveFiles.Contains("资料夹/id_rsa"), "敏感文件路径（按本地原始相对路径检测）");
         Check.Equal(5 + Encoding.UTF8.GetByteCount("中文内容") + 5 + Encoding.UTF8.GetByteCount("private-key-content-not-read"), plan.TotalBytes, "合计大小（含被标记的敏感文件，由调用方确认后才上传）");
         Check.Equal(4, plan.Files.Count, "去重后的文件数（a.txt、说明.md、id_rsa、散文件.txt；路径重复项只算一次）");
         return Task.CompletedTask;
@@ -173,7 +175,7 @@ internal static class UnitTests
         Check.True(plan.Conflicts.All(c => c.Contains("重名冲突")), "冲突文案");
         var again = new UploadPlanner(new IgnoreMatcher(string.Empty)).Plan(new TaskRequest { Mode = UploadMode.Quick, Paths = new List<string> { a, b } });
         Check.True(again.Conflicts.Count == 0, "不同名顶层文件夹内部同名不冲突：" + string.Join("；", again.Conflicts));
-        Check.True(again.IncludedPaths.Contains("甲/同名.txt") && again.IncludedPaths.Contains("乙/同名.txt"), "各自保留自己的目录结构");
+        Check.True(again.IncludedPaths.Contains("jia/tongming.txt") && again.IncludedPaths.Contains("yi/tongming.txt"), "各自保留自己的目录结构");
         return Task.CompletedTask;
     }
 
@@ -221,11 +223,11 @@ internal static class UnitTests
         Check.True(plan.Assets.All(a => !a.IsFolder), "不再生成文件夹打包（zip）资产");
         Check.True(plan.Assets.All(a => a.Files.Count == 1), "每个附件只对应一个原始文件");
         var names = plan.Assets.Select(a => a.AssetName).OrderBy(n => n, StringComparer.Ordinal).ToList();
-        Check.True(names.SequenceEqual(new[] { "发布包__主程序.exe", "发布包__文档__readme.txt", "独立文件.7z" }.OrderBy(n => n, StringComparer.Ordinal)), "附件名保留 __ 层级与原扩展名：" + string.Join(",", names));
+        Check.True(names.SequenceEqual(new[] { "fabubao__zhuchengxu.exe", "fabubao__wendang__readme.txt", "duliwenjian.7z" }.OrderBy(n => n, StringComparer.Ordinal)), "附件名保留 __ 层级与原扩展名：" + string.Join(",", names));
         Check.True(!names.Any(n => n.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)), "Release 模式绝不生成 zip 附件");
-        Check.Equal("MZ", await File.ReadAllTextAsync(plan.Assets.Single(a => a.AssetName == "发布包__主程序.exe").SourcePath), "附件源路径指向原始文件（原格式、原字节）");
+        Check.Equal("MZ", await File.ReadAllTextAsync(plan.Assets.Single(a => a.AssetName == "fabubao__zhuchengxu.exe").SourcePath), "附件源路径指向原始文件（原格式、原字节）");
         Check.Equal(1, plan.IgnoredCount, "文件夹内 bin/ 被忽略");
-        Check.True(plan.Assets.Any(a => a.AssetName == "独立文件.7z"), "散落文件按原名成为资产（即使原本就是 .7z 也不二次打包）");
+        Check.True(plan.Assets.Any(a => a.AssetName == "duliwenjian.7z"), "散落文件按原名成为资产（即使原本就是 .7z 也不二次打包）");
         var emptyOnly = Path.Combine(root, "只有空目录");
         Directory.CreateDirectory(Path.Combine(emptyOnly, "内部"));
         var emptyPlan = new UploadPlanner(new IgnoreMatcher(string.Empty)).Plan(new TaskRequest { Mode = UploadMode.Release, Paths = new List<string> { emptyOnly } });
@@ -234,7 +236,7 @@ internal static class UnitTests
         Program.WriteUtf8(Path.Combine(folderWithEmpty, "a.txt"), "a");
         Directory.CreateDirectory(Path.Combine(folderWithEmpty, "空"));
         var withEmpty = new UploadPlanner(new IgnoreMatcher(string.Empty)).Plan(new TaskRequest { Mode = UploadMode.Release, Paths = new List<string> { folderWithEmpty } });
-        Check.True(withEmpty.Assets.Count == 1 && withEmpty.Assets[0].AssetName == "带空目录__a.txt", "文件夹内只有真实文件成为附件，空目录不会生成 zip 或附件");
+        Check.True(withEmpty.Assets.Count == 1 && withEmpty.Assets[0].AssetName == "daikongmulu__a.txt", "文件夹内只有真实文件成为附件，空目录不会生成 zip 或附件");
         Check.Equal("a", await File.ReadAllTextAsync(withEmpty.Assets[0].SourcePath), "文件内容保持原样");
     }
 
@@ -277,7 +279,7 @@ internal static class UnitTests
         Check.True(direct.Errors.Count >= 1 && direct.Errors[0].Contains("不能选择 GithubUP 自己的数据目录"), "直接选择数据目录被拒绝");
         var nested = planner.Plan(new TaskRequest { Mode = UploadMode.Quick, Paths = new List<string> { Path.Combine(root, "父目录") } });
         Check.True(nested.Errors.Count == 0, "父目录可上传");
-        Check.True(nested.IncludedPaths.Contains("父目录/keep.txt"), "正常文件包含");
+        Check.True(nested.IncludedPaths.Contains("fumulu/keep.txt"), "正常文件包含");
         Check.True(!nested.IncludedPaths.Any(p => p.Contains("accounts.bin")), "嵌套的数据目录被排除");
         Check.Equal(1, nested.IgnoredCount, "数据目录里的文件计入忽略");
         return Task.CompletedTask;
@@ -439,7 +441,7 @@ internal static class UnitTests
         var handler = new FakeHttpHandler();
         handler.Responder = (_, _) => FakeHttpHandler.Json(HttpStatusCode.Created, "{\"sha\":\"bigblobsha\"}");
         using var http = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
-        var client = new GitHubClient(http, "https://api.github.com", "https://uploads.github.com", "GithubUP.Tests/0.5.0");
+        var client = new GitHubClient(http, "https://api.github.com", "https://uploads.github.com", "GithubUP.Tests/0.6.0");
         var progress = new List<long>();
         var sha = await client.CreateBlobFromFileAsync("t", "tester", "demo", file, p => progress.Add(p), CancellationToken.None);
         Check.Equal("bigblobsha", sha, "流式上传返回 blob SHA");
@@ -485,16 +487,16 @@ internal static class UnitTests
 
         var enabled = new UploadPlanner(new IgnoreMatcher(string.Empty), maxFileBytes: 10, maxLfsFileBytes: 100);
         var plan = enabled.Plan(new TaskRequest { Mode = UploadMode.Quick, Paths = new List<string> { small, exact, big, huge } });
-        Check.True(plan.LargeFilesForLfs.SequenceEqual(new[] { "超过阈值.bin" }), "仅超过阈值且在 LFS 上限内的文件进入 LFS：" + string.Join(",", plan.LargeFilesForLfs));
-        Check.True(plan.TooLargeFiles.SequenceEqual(new[] { "超过LFS上限.bin" }), "超过 LFS 上限的文件被拒绝");
+        Check.True(plan.LargeFilesForLfs.SequenceEqual(new[] { "chaoguoyuzhi.bin" }), "仅超过阈值且在 LFS 上限内的文件进入 LFS：" + string.Join(",", plan.LargeFilesForLfs));
+        Check.True(plan.TooLargeFiles.SequenceEqual(new[] { "chaoguoLFSshangxian.bin" }), "超过 LFS 上限的文件被拒绝");
         Check.True(!plan.LargeFilesForLfs.Contains("恰好等于阈值.bin"), "恰好等于阈值不走 LFS");
-        Check.True(plan.Errors.Any(e => e.Contains("超过 2GB") && e.Contains("超过LFS上限.bin")), "超限提示写明 2GB 与文件名");
-        Check.True(!plan.Errors.Any(e => e.Contains("超过阈值.bin")), "LFS 文件本身不产生错误");
+        Check.True(plan.Errors.Any(e => e.Contains("超过 2GB") && e.Contains("chaoguoLFSshangxian.bin")), "超限提示写明 2GB 与文件名");
+        Check.True(!plan.Errors.Any(e => e.Contains("chaoguoyuzhi.bin")), "LFS 文件本身不产生错误");
 
         var disabled = new UploadPlanner(new IgnoreMatcher(string.Empty), maxFileBytes: 10, maxLfsFileBytes: 0);
         var off = disabled.Plan(new TaskRequest { Mode = UploadMode.Quick, Paths = new List<string> { big, huge } });
         Check.Equal(0, off.LargeFilesForLfs.Count, "关闭 LFS 时不进入 LFS 列表");
-        Check.True(off.TooLargeFiles.Contains("超过阈值.bin") && off.TooLargeFiles.Contains("超过LFS上限.bin"), "关闭 LFS 时超过阈值即拒绝");
+        Check.True(off.TooLargeFiles.Contains("chaoguoyuzhi.bin") && off.TooLargeFiles.Contains("chaoguoLFSshangxian.bin"), "关闭 LFS 时超过阈值即拒绝");
         Check.True(off.Errors.Any(e => e.Contains("104,857,600") && e.Contains("Git LFS") && e.Contains("Release")), "关闭 LFS 提示可开启 LFS 或改用 Release");
         return Task.CompletedTask;
     }
@@ -516,13 +518,13 @@ internal static class UnitTests
         Check.True(plan.Assets.All(a => !a.IsFolder), "所有附件都不是文件夹打包资产");
         Check.True(plan.Assets.All(a => a.Files.Count == 1), "每个附件只对应一个原始文件");
         var names = plan.Assets.Select(a => a.AssetName).ToList();
-        Check.True(names.Contains("发布包__主程序.exe"), "顶层文件附件名：文件夹__文件名");
-        Check.True(names.Contains("发布包__文档__readme.txt"), "嵌套文件附件名用 __ 表示目录层级");
-        Check.True(names.Contains("发布包__文档__深层__嵌套.txt"), "多层嵌套附件名");
-        Check.True(names.Contains("独立文件.7z"), "散文件保持原名");
+        Check.True(names.Contains("fabubao__zhuchengxu.exe"), "顶层文件附件名：文件夹__文件名");
+        Check.True(names.Contains("fabubao__wendang__readme.txt"), "嵌套文件附件名用 __ 表示目录层级");
+        Check.True(names.Contains("fabubao__wendang__shenceng__qiantao.txt"), "多层嵌套附件名");
+        Check.True(names.Contains("duliwenjian.7z"), "散文件保持原名");
         Check.True(!names.Any(n => n.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)), "不生成 zip 附件");
         Check.Equal(1, plan.IgnoredCount, "沿用忽略规则（bin/ 被忽略）");
-        var docAsset = plan.Assets.Single(a => a.AssetName == "发布包__文档__readme.txt");
+        var docAsset = plan.Assets.Single(a => a.AssetName == "fabubao__wendang__readme.txt");
         Check.Equal("发布包/文档/readme.txt", docAsset.SourcePath.Replace('\\', '/').Replace(root.Replace('\\', '/') + "/", ""), "附件指向真实源文件");
         Check.Equal(2L, docAsset.Size, "单文件附件大小取原文件大小");
 
@@ -535,7 +537,7 @@ internal static class UnitTests
         Program.WriteUtf8(Path.Combine(clash, "a__b.txt"), "1");
         Program.WriteUtf8(Path.Combine(clash, "a", "b.txt"), "2");
         var clashPlan = new UploadPlanner(new IgnoreMatcher(string.Empty)).Plan(new TaskRequest { Mode = UploadMode.Release, Paths = new List<string> { clash } });
-        Check.True(clashPlan.Conflicts.Any(c => c.Contains("重名__a__b.txt") && c.Contains("Release 附件名")), "附件名冲突被列出（不会自动打包规避）");
+        Check.True(clashPlan.Conflicts.Any(c => c.Contains("zhongming__a__b.txt") && c.Contains("Release 附件名")), "附件名冲突被列出（不会自动打包规避）");
 
         var emptyOnly = Path.Combine(root, "只有空目录");
         Directory.CreateDirectory(Path.Combine(emptyOnly, "内部"));
@@ -559,13 +561,56 @@ internal static class UnitTests
         var planner = new UploadPlanner(new IgnoreMatcher(string.Empty), maxFileBytes: 10, maxLfsFileBytes: 100, maxSplitFileBytes: 100);
         var plan = planner.Plan(new TaskRequest { Mode = UploadMode.Quick, Paths = all });
         Check.Equal(0, plan.Errors.Count, "超过单文件上限的文件不再报错：" + string.Join("；", plan.Errors));
-        Check.True(plan.LargeFilesForSplit.SequenceEqual(new[] { "超过单文件上限.bin" }), "只有严格超过分卷阈值的单个文件进入分卷：" + string.Join(",", plan.LargeFilesForSplit));
-        Check.True(plan.LargeFilesForLfs.SequenceEqual(new[] { "进入LFS.bin", "恰好等于上限.bin" }), "未超过分卷阈值、超过普通 Git 上限的文件走 LFS（含恰好等于阈值）：" + string.Join(",", plan.LargeFilesForLfs));
+        Check.True(plan.LargeFilesForSplit.SequenceEqual(new[] { "chaoguodanwenjianshangxian.bin" }), "只有严格超过分卷阈值的单个文件进入分卷：" + string.Join(",", plan.LargeFilesForSplit));
+        Check.True(plan.LargeFilesForLfs.SequenceEqual(new[] { "jinruLFS.bin", "qiahaodengyushangxian.bin" }), "未超过分卷阈值、超过普通 Git 上限的文件走 LFS（含恰好等于阈值）：" + string.Join(",", plan.LargeFilesForLfs));
         Check.Equal(0, plan.TooLargeFiles.Count, "没有超限拒绝项");
         var off = new UploadPlanner(new IgnoreMatcher(string.Empty), maxFileBytes: 10, maxLfsFileBytes: 0, maxSplitFileBytes: 100).Plan(new TaskRequest { Mode = UploadMode.Quick, Paths = new List<string> { over, small } });
         Check.Equal(0, off.LargeFilesForSplit.Count, "关闭 Git LFS 时不做分卷（分卷无法通过普通 Git 限制）");
-        Check.True(off.TooLargeFiles.SequenceEqual(new[] { "超过单文件上限.bin" }), "关闭 LFS 时超限文件被拒绝");
+        Check.True(off.TooLargeFiles.SequenceEqual(new[] { "chaoguodanwenjianshangxian.bin" }), "关闭 LFS 时超限文件被拒绝");
         Check.True(off.Errors.Any(e => e.Contains("100 MiB") && e.Contains("Release")), "关闭 LFS 的报错说明限制与 Release 备选");
+        return Task.CompletedTask;
+    }
+
+    private static Task PinyinNameConversion()
+    {
+        Check.Equal("fabushuoming.txt", UploadNameConverter.ToPinyinFileName("发布说明.txt"), "常见中文文件名转小写全拼");
+        Check.Equal("fabubao__wendang__readme.txt", UploadNameConverter.ToPinyinFileName("发布包__文档__readme.txt"), "Release 附件扁平名保留 __ 并转换中文");
+        Check.Equal("fabubao/wendang/shuoming.md", UploadNameConverter.ToPinyinPath("发布包\\文档\\说明.md"), "相对路径逐段转换并统一正斜杠");
+        Check.Equal("MyFile_zhongwen-ceshi 2026.TXT", UploadNameConverter.ToPinyinFileName("MyFile_中文-测试 2026.TXT"), "非中文 ASCII 大小写、空格、符号与扩展名原样保留");
+        Check.Equal("README.TXT", UploadNameConverter.ToPinyinFileName("README.TXT"), "纯英文文件名完全不变");
+        Check.Equal("report_2026-v2.final.tar.gz", UploadNameConverter.ToPinyinFileName("report_2026-v2.final.tar.gz"), "纯 ASCII 文件名不变");
+        Check.Equal("fabushuoming.txt", UploadNameConverter.ToPinyinFileName(UploadNameConverter.ToPinyinFileName("发布说明.txt")), "已转换的名称再次转换保持不变");
+        Check.True(UploadNameConverter.ContainsChinese("说明.txt") && !UploadNameConverter.ContainsChinese("shuoming.txt"), "中文检测");
+        Check.Equal("", UploadNameConverter.ToPinyinFileName(""), "空字符串保持为空");
+        Check.True(!UploadNameConverter.ToPinyinFileName("中文.txt").Any(c => c >= 0x4E00 && c <= 0x9FFF), "转换结果不含汉字");
+        return Task.CompletedTask;
+    }
+
+    private static Task PinyinCollision()
+    {
+        var root = NewDir("pinyin-collision");
+        var folder = Path.Combine(root, "同音字");
+        Program.WriteUtf8(Path.Combine(folder, "张三.txt"), "一");
+        Program.WriteUtf8(Path.Combine(folder, "张伞.txt"), "二");
+        var plan = new UploadPlanner(new IgnoreMatcher(string.Empty)).Plan(new TaskRequest { Mode = UploadMode.Quick, Paths = new List<string> { folder } });
+        Check.True(plan.Conflicts.Any(c => c.Contains("zhangsan.txt") && c.Contains("英文全拼") && c.Contains("重名")), "同音字转全拼后重名被列出冲突：" + string.Join("；", plan.Conflicts));
+        Check.Equal(1, plan.Files.Count, "冲突文件只保留第一个，不悄悄覆盖");
+        Check.True(plan.Files[0].RelativePath == "tongyinzi/zhangsan.txt", "保留文件夹与先加入文件的转换名");
+        Check.True(!plan.IsValid, "有冲突的计划无效");
+
+        var mixed = Path.Combine(root, "混合命名");
+        Program.WriteUtf8(Path.Combine(mixed, "中文.txt"), "中文内容");
+        Program.WriteUtf8(Path.Combine(mixed, "zhongwen.txt"), "英文内容");
+        var mixedPlan = new UploadPlanner(new IgnoreMatcher(string.Empty)).Plan(new TaskRequest { Mode = UploadMode.Quick, Paths = new List<string> { mixed } });
+        Check.True(mixedPlan.Conflicts.Any(c => c.Contains("zhongwen.txt") && c.Contains("重名")), "中文名与已有英文名转换后重名同样拒绝");
+        Check.Equal(1, mixedPlan.Files.Count, "只保留一个 zhongwen.txt，不覆盖");
+
+        var fileClash = Path.Combine(root, "文件撞目录");
+        Program.WriteUtf8(Path.Combine(fileClash, "紫木路"), "文件");
+        Program.WriteUtf8(Path.Combine(fileClash, "子目录", "a.txt"), "内部文件");
+        var fileClashPlan = new UploadPlanner(new IgnoreMatcher(string.Empty)).Plan(new TaskRequest { Mode = UploadMode.Quick, Paths = new List<string> { fileClash } });
+        Check.True(fileClashPlan.Conflicts.Any(c => c.Contains("wenjianzhuangmulu/zimulu") && c.Contains("重名")), "转换后的文件与同拼音文件夹路径冲突被拒绝：" + string.Join("；", fileClashPlan.Conflicts));
+        Check.True(!fileClashPlan.IsValid, "路径冲突计划无效");
         return Task.CompletedTask;
     }
 
@@ -597,7 +642,7 @@ internal static class UnitTests
             return FakeHttpHandler.Json(HttpStatusCode.NotFound, "{\"message\":\"Not Found\"}");
         };
         using var http = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
-        var client = new GitHubClient(http, "https://api.github.com", "https://uploads.github.com", "GithubUP.Tests/0.5.0", "https://github.com");
+        var client = new GitHubClient(http, "https://api.github.com", "https://uploads.github.com", "GithubUP.Tests/0.6.0", "https://github.com");
         var token = "ghp_LfsUnitToken1234567890abcdefghij";
         var batch = await client.LfsBatchUploadAsync(token, "tester", "demo", new[] { new LfsObjectSpec { Oid = "abc123", Size = 11 }, new LfsObjectSpec { Oid = "def456", Size = 22 } }, CancellationToken.None);
         Check.Equal("basic", batch.Transfer, "解析 transfer");
@@ -730,7 +775,7 @@ internal static class UnitTests
             return FakeHttpHandler.Json(HttpStatusCode.NotFound, "{\"message\":\"Not Found\"}");
         };
         using var http = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
-        var client = new GitHubClient(http, "https://api.github.com", "https://uploads.github.com", "GithubUP.Tests/0.5.0", "https://github.com");
+        var client = new GitHubClient(http, "https://api.github.com", "https://uploads.github.com", "GithubUP.Tests/0.6.0", "https://github.com");
 
         using var blobOut = new MemoryStream();
         var blobProgress = new List<long>();

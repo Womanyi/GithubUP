@@ -6,7 +6,7 @@
     <LangVersion>12</LangVersion>
     <AssemblyName>GithubUP.Core</AssemblyName>
     <RootNamespace>GithubUP.Core</RootNamespace>
-    <Version>0.5.0</Version>
+    <Version>0.6.0</Version>
     <Authors>ManYi（LuLu）</Authors>
     <Company>ManYi（LuLu）</Company>
     <Product>GithubUP</Product>
@@ -14,4 +14,10 @@
     <Copyright>Copyright (c) 2026 ManYi（LuLu）</Copyright>
     <PackageLicenseExpression>GPL-3.0-or-later</PackageLicenseExpression>
   </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="TinyPinyin">
+      <HintPath>..\third-party\TinyPinyin\TinyPinyin.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+  </ItemGroup>
 </Project>

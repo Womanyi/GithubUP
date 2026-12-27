@@ -83,7 +83,7 @@ foreach ($name in @('7z.exe', '7z.dll', 'License.txt')) {
 
 Write-Host '== 5/5 校验发布目录（确认不含自包含运行时） ==' -ForegroundColor Cyan
 $required = @(
-    'GithubUP.exe', 'GithubUP.dll', 'GithubUP.Core.dll', 'GithubUP.AskPass.exe',
+    'GithubUP.exe', 'GithubUP.dll', 'GithubUP.Core.dll', 'TinyPinyin.dll', 'GithubUP.AskPass.exe',
     'GithubUP.runtimeconfig.json', 'GithubUP.AskPass.runtimeconfig.json',
     'git\cmd\git.exe', 'git\ucrt64\libexec\git-core\git.exe',
     'tools\7z\7z.exe', 'tools\7z\7z.dll', 'tools\7z\License.txt',

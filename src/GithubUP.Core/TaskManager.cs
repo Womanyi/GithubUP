@@ -1083,11 +1083,11 @@ public sealed class TaskManager : IDisposable
             }
 
             // 2. 解决同名附件（不悄悄覆盖）：自动分卷的多个卷作为一组一起改名或覆盖，保持 .7z.001/.002 连续命名。
-            var final = new List<(string Path, string Name, long Size)>();
             foreach (var unit in units)
             {
                 ct.ThrowIfCancellationRequested();
                 var splitBase = unit.OriginName + ".7z.";
+                unit.ConflictPolicy = req.AssetConflict == AssetConflictPolicy.Ask ? AssetConflictPolicy.Rename : req.AssetConflict;
                 var hasConflict = unit.Items.Any(it => taken.Contains(it.Name)) ||
                                   (unit.IsSplit && existing.Any(a => IsVolumeOfBase(a.Name, splitBase)));
                 if (hasConflict)
@@ -1109,6 +1109,7 @@ public sealed class TaskManager : IDisposable
                         }
                     }
 
+                    unit.ConflictPolicy = policy;
                     if (policy == AssetConflictPolicy.Overwrite)
                     {
                         var oldOnes = existing.Where(a => unit.IsSplit ? IsVolumeOfBase(a.Name, splitBase) : unit.Items.Any(it => string.Equals(it.Name, a.Name, StringComparison.OrdinalIgnoreCase))).ToList();
@@ -1137,33 +1138,103 @@ public sealed class TaskManager : IDisposable
                 foreach (var item in unit.Items)
                 {
                     taken.Add(item.Name);
-                    final.Add(item);
                 }
             }
 
-            var totalBytes = final.Sum(f => f.Size);
+            var totalBytes = units.Sum(u => u.Items.Sum(i => i.Size));
 
             // 3. 逐个上传，带真实 Content-Length 与进度
             Report(run, "上传附件", 30, string.Empty, 0, totalBytes, force: true);
             var meter = new SpeedMeter();
             long uploadedBase = 0;
             var finalNames = new List<string>();
-            foreach (var item in final)
+            foreach (var unit in units)
             {
                 ct.ThrowIfCancellationRequested();
-                var baseBytes = uploadedBase;
-                var name = item.Name;
-                _log.Info($"正在上传附件 {name}（{FormatBytes(item.Size)}）…");
-                Report(run, "上传附件", 30 + 65.0 * SafeRatio(baseBytes, Math.Max(1, totalBytes)), name, baseBytes, totalBytes, meter.Speed, meter.Eta(totalBytes, baseBytes), force: true);
-                var asset = await api.UploadReleaseAssetAsync(token, req.Owner, req.Repo, release.Id, item.Path, name, sent =>
+                var recoveries = 0;
+                while (true)
                 {
-                    var current = baseBytes + sent;
-                    var speed = meter.Update(current);
-                    Report(run, "上传附件", 30 + 65.0 * SafeRatio(current, Math.Max(1, totalBytes)), name, current, totalBytes, speed, meter.Eta(totalBytes, current));
-                }, ct).ConfigureAwait(false);
-                uploadedBase += item.Size;
-                finalNames.Add(name);
-                _log.Info($"附件已上传：{name}（GitHub id={asset.Id}）");
+                    var attemptUploaded = new List<(GitHubAsset Asset, string Name, long Size)>();
+                    try
+                    {
+                        foreach (var item in unit.Items)
+                        {
+                            ct.ThrowIfCancellationRequested();
+                            var baseBytes = uploadedBase;
+                            var name = item.Name;
+                            _log.Info($"正在上传附件 {name}（{FormatBytes(item.Size)}）…");
+                            Report(run, "上传附件", 30 + 65.0 * SafeRatio(baseBytes, Math.Max(1, totalBytes)), name, baseBytes, totalBytes, meter.Speed, meter.Eta(totalBytes, baseBytes), force: true);
+                            var asset = await api.UploadReleaseAssetAsync(token, req.Owner, req.Repo, release.Id, item.Path, name, sent =>
+                            {
+                                var current = baseBytes + sent;
+                                var speed = meter.Update(current);
+                                Report(run, "上传附件", 30 + 65.0 * SafeRatio(current, Math.Max(1, totalBytes)), name, current, totalBytes, speed, meter.Eta(totalBytes, current));
+                            }, ct).ConfigureAwait(false);
+                            attemptUploaded.Add((asset, name, item.Size));
+                            uploadedBase += item.Size;
+                            finalNames.Add(name);
+                            _log.Info($"附件已上传：{name}（GitHub id={asset.Id}）");
+                        }
+
+                        break;
+                    }
+                    catch (UploadException ex) when (ex.Code == "release_asset_exists" && recoveries < 4)
+                    {
+                        recoveries++;
+                        _log.Warn($"GitHub 提示附件名已存在（{ex.Message}）。可能是附件列表延迟或上传期间被他人改动；正在重新读取附件列表并自动处理（第 {recoveries} 次）…");
+                        // 若是分卷组中途冲突，先撤回本轮刚上传的前几卷，保证同一组只保留一套连续分卷。
+                        foreach (var uploaded in attemptUploaded)
+                        {
+                            try
+                            {
+                                await api.DeleteReleaseAssetAsync(token, req.Owner, req.Repo, uploaded.Asset.Id, ct).ConfigureAwait(false);
+                                finalNames.Remove(uploaded.Name);
+                                uploadedBase -= uploaded.Size;
+                                _log.Warn($"已回滚本轮刚上传的附件 {uploaded.Name}（id={uploaded.Asset.Id}），准备整组重试。");
+                            }
+                            catch (Exception rollbackEx) when (rollbackEx is UploadException or HttpRequestException or IOException)
+                            {
+                                _log.Warn($"回滚附件 {uploaded.Name} 失败：{rollbackEx.Message}");
+                            }
+                        }
+
+                        existing = await api.ListReleaseAssetsAsync(token, req.Owner, req.Repo, release.Id, ct).ConfigureAwait(false);
+                        taken = new HashSet<string>(existing.Select(a => a.Name), StringComparer.OrdinalIgnoreCase);
+                        if (unit.ConflictPolicy == AssetConflictPolicy.Overwrite && recoveries <= 2)
+                        {
+                            var oldOnes = existing.Where(a => unit.IsSplit
+                                ? IsVolumeOfBase(a.Name, unit.OriginName + ".7z.")
+                                : string.Equals(a.Name, unit.OriginName, StringComparison.OrdinalIgnoreCase)).ToList();
+                            foreach (var old in oldOnes)
+                            {
+                                _log.Info($"根据覆盖策略删除 GitHub 已存在的同名附件：{old.Name}（id={old.Id}）");
+                                await api.DeleteReleaseAssetAsync(token, req.Owner, req.Repo, old.Id, ct).ConfigureAwait(false);
+                                existing.Remove(old);
+                                taken.Remove(old.Name);
+                            }
+
+                            if (oldOnes.Count > 0)
+                            {
+                                // 给 GitHub 一点时间让删除生效，然后用原名重试。
+                                await Task.Delay(700, ct).ConfigureAwait(false);
+                            }
+
+                            continue;
+                        }
+
+                        var renamed = RenameReleaseUnit(unit, taken, existing);
+                        _log.Info(unit.IsSplit
+                            ? $"同名冲突无法用原名完成，分卷整组自动改名为 {renamed[0]} 等 {renamed.Count} 卷后重试（不覆盖旧附件）。"
+                            : $"同名冲突无法用原名完成，附件自动改名为 {renamed[0]} 后重试（不覆盖旧附件）。");
+                        for (var j = 0; j < unit.Items.Count; j++)
+                        {
+                            var old = unit.Items[j];
+                            unit.Items[j] = (old.Path, renamed[j], old.Size);
+                        }
+
+                        await Task.Delay(250, ct).ConfigureAwait(false);
+                    }
+                }
             }
 
             var splitNote = splitSourceCount > 0 ? $"（其中 {splitSourceCount} 个超过 {FormatBytes(_releaseSplitThresholdBytes)} 的附件已自动转为仅存储 7z 分卷，共 {splitVolumeCount} 卷，每卷上限 {_releaseSplitVolumeSize}）" : string.Empty;
@@ -1371,6 +1442,7 @@ public sealed class TaskManager : IDisposable
     {
         public string OriginName { get; init; } = string.Empty;
         public bool IsSplit { get; init; }
+        public AssetConflictPolicy ConflictPolicy { get; set; } = AssetConflictPolicy.Rename;
         public List<(string Path, string Name, long Size)> Items { get; } = new();
     }
 

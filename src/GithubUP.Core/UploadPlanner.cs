@@ -2,8 +2,10 @@ namespace GithubUP.Core;
 
 public sealed class PlanFile
 {
-    /// <summary>快速上传：仓库内相对路径；Release 文件夹：zip 内条目路径（含文件夹名）。</summary>
+    /// <summary>上传到远端的相对路径（中文已按全拼转换；快速上传为仓库内路径，Release 为附件名来源）。</summary>
     public string RelativePath { get; set; } = string.Empty;
+    /// <summary>本地所选内容的原始相对路径（未转换，仅供展示“原文件 → 远端名称”）。</summary>
+    public string OriginalRelativePath { get; set; } = string.Empty;
     public string SourcePath { get; set; } = string.Empty;
     public long Size { get; set; }
 }
@@ -43,6 +45,10 @@ public sealed class UploadPlan
     public List<string> Conflicts { get; set; } = new();
     public List<string> Errors { get; set; } = new();
     public bool IsValid => Errors.Count == 0 && Conflicts.Count == 0 && TooLargeFiles.Count == 0;
+    /// <summary>是否有文件名因包含中文而被转换为全拼。</summary>
+    public bool HasConvertedNames => Files.Any(f => !string.Equals(f.RelativePath, string.IsNullOrEmpty(f.OriginalRelativePath) ? f.RelativePath : f.OriginalRelativePath, StringComparison.Ordinal));
+    internal HashSet<string> PlannedRemoteFiles { get; } = new(StringComparer.OrdinalIgnoreCase);
+    internal HashSet<string> PlannedRemoteDirs { get; } = new(StringComparer.OrdinalIgnoreCase);
 }
 
 /// <summary>把选择的文件与文件夹展开成上传清单：忽略规则、重名冲突、敏感文件、大小上限都在这里一次判定。</summary>
@@ -124,25 +130,28 @@ public sealed class UploadPlanner
 
             if (isFile)
             {
-                var name = Path.GetFileName(full);
-                if (string.IsNullOrEmpty(name))
+                var localName = Path.GetFileName(full);
+                if (string.IsNullOrEmpty(localName))
                 {
                     plan.Errors.Add($"路径无效：{raw}");
                     continue;
                 }
 
-                if (_matcher.IsIgnored(name, false))
+                if (_matcher.IsIgnored(localName, false))
                 {
-                    AddIgnored(plan, name);
+                    AddIgnored(plan, localName);
                     continue;
                 }
 
-                var key = request.Mode == UploadMode.Release ? name : name;
+                // 远端文件名：中文转小写全拼，非中文原样保留；本地源文件路径不变。
+                var remoteName = UploadNameConverter.ToPinyinFileName(localName);
+                var key = remoteName;
                 if (!CheckTopName(plan, roots, key, "文件", full))
                 {
                     continue;
                 }
 
+                plan.PlannedRemoteFiles.Add(remoteName);
                 long size;
                 try
                 {
@@ -154,16 +163,16 @@ public sealed class UploadPlanner
                     continue;
                 }
 
-                var file = new PlanFile { RelativePath = name, SourcePath = full, Size = size };
+                var file = new PlanFile { RelativePath = remoteName, OriginalRelativePath = localName, SourcePath = full, Size = size };
                 plan.Files.Add(file);
-                plan.IncludedPaths.Add(name);
+                plan.IncludedPaths.Add(remoteName);
                 plan.TotalBytes += size;
-                CheckSensitive(plan, name);
-                ClassifyLargeFile(plan, request.Mode, name, size);
+                CheckSensitive(plan, remoteName);
+                ClassifyLargeFile(plan, request.Mode, remoteName, size);
 
                 if (request.Mode == UploadMode.Release)
                 {
-                    var asset = new PlanAsset { AssetName = name, DisplayName = name, IsFolder = false, SourcePath = full, Size = size };
+                    var asset = new PlanAsset { AssetName = remoteName, DisplayName = localName, IsFolder = false, SourcePath = full, Size = size };
                     asset.Files.Add(file);
                     plan.Assets.Add(asset);
                 }
@@ -178,37 +187,38 @@ public sealed class UploadPlanner
                     continue;
                 }
 
-                var folderName = info.Name;
-                if (string.IsNullOrEmpty(folderName))
+                var localFolderName = info.Name;
+                if (string.IsNullOrEmpty(localFolderName))
                 {
                     plan.Errors.Add($"路径无效：{raw}");
                     continue;
                 }
 
-                var key = request.Mode == UploadMode.Release ? folderName + "/" : folderName;
+                var remoteFolderName = UploadNameConverter.ToPinyinFileName(localFolderName);
+                var key = request.Mode == UploadMode.Release ? remoteFolderName + "/" : remoteFolderName;
                 if (!CheckTopName(plan, roots, key, "文件夹", full))
                 {
                     continue;
                 }
 
+                plan.PlannedRemoteDirs.Add(remoteFolderName);
                 PlanAsset? asset = null;
                 if (request.Mode == UploadMode.Release)
                 {
                     // Release 不压缩、不打包文件夹：只借用资产对象收集文件列表，随后逐个文件作为独立附件（保留原格式与字节）。
-                    asset = new PlanAsset { AssetName = folderName, DisplayName = folderName, IsFolder = true, SourcePath = full };
+                    asset = new PlanAsset { AssetName = remoteFolderName, DisplayName = localFolderName, IsFolder = true, SourcePath = full };
                 }
 
-                WalkDirectory(full, folderName, request.Mode, plan, asset);
+                WalkDirectory(full, localFolderName, remoteFolderName, request.Mode, plan, asset);
                 if (asset is not null)
                 {
-                    // 文件夹内的每个文件各自成为一个 Release 附件，名称用 __ 表示目录层级，不生成 zip。
+                    // 文件夹内的每个文件各自成为一个 Release 附件：远端名称已按全拼转换，用 __ 表示目录层级，不生成 zip。
                     foreach (var f in asset.Files)
                     {
-                        var inside = f.RelativePath.Length > folderName.Length ? f.RelativePath[(folderName.Length + 1)..] : f.RelativePath;
-                        var assetName = folderName + "__" + inside.Replace("/", "__");
+                        var assetName = f.RelativePath.Replace("/", "__");
                         if (System.Text.Encoding.UTF8.GetByteCount(assetName) > 240)
                         {
-                            plan.Errors.Add($"Release 附件名过长（超过 240 字节）：{assetName}。请减少嵌套层级或缩短文件夹名称。");
+                            plan.Errors.Add($"Release 附件名过长（超过 240 字节）：{assetName}（本地：{f.OriginalRelativePath}）。中文转全拼后名称会变长，请减少嵌套层级或缩短文件名。");
                             continue;
                         }
 
@@ -218,7 +228,7 @@ public sealed class UploadPlanner
                             continue;
                         }
 
-                        plan.Assets.Add(new PlanAsset { AssetName = assetName, DisplayName = f.RelativePath, IsFolder = false, SourcePath = f.SourcePath, Size = f.Size, Files = new List<PlanFile> { f } });
+                        plan.Assets.Add(new PlanAsset { AssetName = assetName, DisplayName = string.IsNullOrEmpty(f.OriginalRelativePath) ? f.RelativePath : f.OriginalRelativePath, IsFolder = false, SourcePath = f.SourcePath, Size = f.Size, Files = new List<PlanFile> { f } });
                     }
                 }
             }
@@ -228,7 +238,7 @@ public sealed class UploadPlanner
         return plan;
     }
 
-    private void WalkDirectory(string dirFull, string relPrefix, UploadMode mode, UploadPlan plan, PlanAsset? asset)
+    private void WalkDirectory(string dirFull, string localPrefix, string remotePrefix, UploadMode mode, UploadPlan plan, PlanAsset? asset)
     {
         List<string> entries;
         try
@@ -245,12 +255,12 @@ public sealed class UploadPlanner
         {
             if (mode == UploadMode.Quick)
             {
-                var marker = relPrefix + "/.gitkeep";
+                var marker = remotePrefix + "/.gitkeep";
                 plan.GeneratedPaths.Add(marker);
             }
             else if (mode == UploadMode.Release && asset is not null)
             {
-                asset.EmptyDirs.Add(relPrefix + "/");
+                asset.EmptyDirs.Add(remotePrefix + "/");
             }
 
             return;
@@ -258,8 +268,11 @@ public sealed class UploadPlanner
 
         foreach (var entry in entries)
         {
-            var name = Path.GetFileName(entry);
-            var rel = relPrefix + "/" + name;
+            var localName = Path.GetFileName(entry);
+            var localRel = localPrefix + "/" + localName;
+            // 远端路径逐段转全拼（中文 → 英文全拼小写）；忽略规则、敏感文件检测仍基于原始本地文件名与原始相对路径。
+            var remoteName = UploadNameConverter.ToPinyinFileName(localName);
+            var remoteRel = remotePrefix + "/" + remoteName;
             FileAttributes attrs;
             try
             {
@@ -267,7 +280,7 @@ public sealed class UploadPlanner
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                plan.Errors.Add($"无法读取：{rel}");
+                plan.Errors.Add($"无法读取：{localRel}");
                 continue;
             }
 
@@ -276,11 +289,11 @@ public sealed class UploadPlanner
 
             if (isDir)
             {
-                if (_matcher.IsIgnored(rel, true) || IsSameOrUnder(entry, _dataDir))
+                if (_matcher.IsIgnored(localRel, true) || IsSameOrUnder(entry, _dataDir))
                 {
                     var count = CountFiles(entry);
                     plan.IgnoredCount += count;
-                    AddIgnored(plan, rel + "/");
+                    AddIgnored(plan, localRel + "/");
                     continue;
                 }
 
@@ -288,25 +301,38 @@ public sealed class UploadPlanner
                 {
                     // 不跟随目录联接/符号链接，避免死循环或意外上传到工作区之外。
                     plan.IgnoredCount += 1;
-                    AddIgnored(plan, rel + "/");
+                    AddIgnored(plan, localRel + "/");
                     continue;
                 }
 
-                WalkDirectory(entry, rel, mode, plan, asset);
+                // 转换后路径与已有文件/文件夹冲突（例如同音字、中文名与已有英文名重合）时拒绝，不悄悄覆盖或合并。
+                if (plan.PlannedRemoteFiles.Contains(remoteRel))
+                {
+                    plan.Conflicts.Add($"文件名转换为英文全拼后冲突：文件 {remoteRel} 与文件夹 {localRel}（转换后为 {remoteRel}/…）路径同名。请重命名其中一个后再上传。");
+                    continue;
+                }
+
+                if (!plan.PlannedRemoteDirs.Add(remoteRel))
+                {
+                    plan.Conflicts.Add($"中文文件名转换为英文全拼后重名：文件夹 {localRel} 转换后为 {remoteRel}，与已选内容中的另一个文件夹重复。请重命名其中一个后再上传。");
+                    continue;
+                }
+
+                WalkDirectory(entry, localRel, remoteRel, mode, plan, asset);
             }
             else
             {
-                if (_matcher.IsIgnored(rel, false) || IsSameOrUnder(entry, _dataDir))
+                if (_matcher.IsIgnored(localRel, false) || IsSameOrUnder(entry, _dataDir))
                 {
                     plan.IgnoredCount += 1;
-                    AddIgnored(plan, rel);
+                    AddIgnored(plan, localRel);
                     continue;
                 }
 
                 if (isReparse)
                 {
                     plan.IgnoredCount += 1;
-                    AddIgnored(plan, rel);
+                    AddIgnored(plan, localRel);
                     continue;
                 }
 
@@ -317,17 +343,23 @@ public sealed class UploadPlanner
                 }
                 catch (IOException)
                 {
-                    plan.Errors.Add($"无法读取文件：{rel}");
+                    plan.Errors.Add($"无法读取文件：{localRel}");
                     continue;
                 }
 
-                var file = new PlanFile { RelativePath = rel, SourcePath = entry, Size = size };
+                if (plan.PlannedRemoteDirs.Contains(remoteRel) || !plan.PlannedRemoteFiles.Add(remoteRel))
+                {
+                    plan.Conflicts.Add($"中文文件名转换为英文全拼后重名：{remoteRel}（本地文件：{localRel}）。请重命名其中一个文件或文件夹后再上传。");
+                    continue;
+                }
+
+                var file = new PlanFile { RelativePath = remoteRel, OriginalRelativePath = localRel, SourcePath = entry, Size = size };
                 plan.Files.Add(file);
-                plan.IncludedPaths.Add(rel);
+                plan.IncludedPaths.Add(remoteRel);
                 asset?.Files.Add(file);
                 plan.TotalBytes += size;
-                CheckSensitive(plan, rel);
-                ClassifyLargeFile(plan, mode, rel, size);
+                CheckSensitive(plan, localRel);
+                ClassifyLargeFile(plan, mode, remoteRel, size);
             }
         }
     }

@@ -18,6 +18,7 @@ internal static class RepositoryTests
         add("仓库上传分卷：仅单个超大文件转 .7z 分卷走 LFS，其余原文件逐个保留格式，可解压还原", RepositoryUploadSplit);
         add("仓库下载：单文件原样保存、Git LFS 对象还原、文件夹递归落盘不打包、覆盖保留与路径安全", RepositoryDownload);
         add("仓库管理：修改仓库设置与删除仓库，权限错误透传", RepoAdminSettings);
+        add("仓库列表：获取当前账号可访问仓库（公开/私人/内部/派生/归档/组织）与 /user/repos 查询参数", AccountRepositoriesList);
         add("分支管理：创建、删除与默认分支保护", BranchAdmin);
         add("Release 管理：列出、创建、修改、删除附件与 Release", ReleaseAdmin);
         add("GitHub API（假 HTTP）：仓库/分支/Release 管理的请求与 409 冲突", AdminHttpClient);
@@ -171,6 +172,49 @@ internal static class RepositoryTests
         await Check.ThrowsAsync(() => admin.DeleteRepoAsync(null, "tester", "不存在"), null, "删除不存在的仓库报错");
     }
 
+    private static async Task AccountRepositoriesList()
+    {
+        var (api, _, admin, _, _) = Setup("account-repos");
+        api.AddRepo("tester", "pub-repo");
+        var priv = api.AddRepo("tester", "secret-repo", isPrivate: true);
+        priv.Fork = true;
+        priv.Archived = true;
+        priv.DefaultBranch = "dev";
+        var org = api.AddRepo("acme", "org-repo", isPrivate: true);
+        org.Owner = new GitHubOwner { Login = "acme", Type = "Organization" };
+        org.Visibility = "internal";
+        var fakeList = await admin.ListAccountRepositoriesAsync(null);
+        Check.Equal(3, fakeList.Count, "服务返回当前账号可访问的全部仓库");
+        Check.True(api.Calls.Contains("ListRepositories"), "调用了列表接口");
+        Check.True(fakeList.Any(r => r.FullName == "tester/secret-repo" && r.Private && r.Fork && r.Archived && r.DefaultBranch == "dev"), "私人/派生/归档等类型标记保留");
+        Check.True(fakeList.Any(r => r.FullName == "acme/org-repo" && r.Visibility == "internal" && r.Owner?.Type == "Organization"), "组织仓库与内部可见性解析");
+
+        var handler = new FakeHttpHandler();
+        handler.Responder = (req, _) =>
+        {
+            if (req.Method.Method == "GET" && req.RequestUri!.AbsolutePath == "/user/repos")
+            {
+                return FakeHttpHandler.Json(HttpStatusCode.OK, "[{\"id\":1,\"name\":\"pub\",\"full_name\":\"tester/pub\",\"private\":false,\"fork\":false,\"archived\":false,\"visibility\":\"public\",\"default_branch\":\"main\",\"owner\":{\"login\":\"tester\",\"type\":\"User\"}},{\"id\":2,\"name\":\"secret\",\"full_name\":\"tester/secret\",\"private\":true,\"fork\":true,\"archived\":true,\"visibility\":\"private\",\"default_branch\":\"dev\",\"owner\":{\"login\":\"tester\",\"type\":\"User\"}},{\"id\":3,\"name\":\"inner\",\"full_name\":\"acme/inner\",\"private\":true,\"fork\":false,\"archived\":false,\"visibility\":\"internal\",\"default_branch\":\"main\",\"owner\":{\"login\":\"acme\",\"type\":\"Organization\"}}]");
+            }
+
+            return FakeHttpHandler.Json(HttpStatusCode.NotFound, "{\"message\":\"Not Found\"}");
+        };
+        using var http = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
+        var client = new GitHubClient(http, "https://api.github.com", "https://uploads.github.com", "GithubUP.Tests/0.6.0");
+        var list = await client.ListRepositoriesAsync("tok", CancellationToken.None);
+        Check.Equal(3, list.Count, "HTTP 列表返回 3 个仓库");
+        Check.True(list[0].FullName == "tester/pub" && !list[0].Private && list[0].Visibility == "public", "公开仓库");
+        Check.True(list[1].Private && list[1].Fork && list[1].Archived && list[1].Visibility == "private" && list[1].DefaultBranch == "dev", "私人/派生/归档/默认分支字段");
+        Check.True(list[2].Visibility == "internal" && list[2].Owner?.Type == "Organization", "内部可见性与组织所有者字段");
+        var req = handler.Requests.Single();
+        Check.Equal("Bearer tok", req.Auth, "列表请求使用账号令牌");
+        Check.Contains("/user/repos?", req.Url, "调用 /user/repos");
+        Check.Contains("per_page=100", req.Url, "每页 100");
+        Check.Contains("sort=updated", req.Url, "按最近更新排序");
+        Check.Contains("affiliation=owner,collaborator,organization_member", req.Url, "包含自己的、协作者与组织成员仓库");
+        Check.Contains("visibility=all", req.Url, "包含公开、私人等全部可见性");
+    }
+
     private static async Task RepositoryUpload()
     {
         var (api, repo, _, _, settings) = Setup("upload-files");
@@ -184,7 +228,7 @@ internal static class RepositoryTests
         Program.WriteUtf8(Path.Combine(local, "说明.md"), "新的说明内容");
         Program.WriteUtf8(Path.Combine(local, "id_rsa"), "private-key-should-not-upload-by-default");
         api.AddRepo("tester", "demo");
-        api.AddFile("tester", "demo", "main", "docs/说明.md", "旧的说明内容");
+        api.AddFile("tester", "demo", "main", "docs/shuoming.md", "旧的说明内容");
         api.AddFile("tester", "demo", "main", "docs/keep.txt", "保留");
         var session = await repo.OpenAsync(null, "tester", "demo", null);
         Check.True(!string.IsNullOrEmpty(session.HeadCommitSha) && !string.IsNullOrEmpty(session.TreeSha), "会话带有分支头提交与目录树 SHA");
@@ -194,12 +238,13 @@ internal static class RepositoryTests
         Check.Equal(0, preview.Plan.Errors.Count + preview.Plan.Conflicts.Count, "上传计划有效");
         Check.Equal(3, preview.Plan.Files.Count, "三个文件（嵌套文件夹保留结构）");
         Check.Equal(1, preview.Plan.IgnoredCount, "node_modules 被忽略");
-        Check.True(preview.TargetPaths.Contains("docs/新文件.txt"), "散文件进入目标目录");
-        Check.True(preview.TargetPaths.Contains("docs/资料夹/子目录/嵌套.txt"), "文件夹保留自己的名字与嵌套结构");
-        Check.True(preview.TargetPaths.Contains("docs/资料夹/空目录/.gitkeep"), "空目录生成 .gitkeep");
-        Check.True(preview.TargetPaths.Contains("docs/说明.md"), "包含同名已有文件");
-        Check.True(preview.OverwrittenPaths.SequenceEqual(new[] { "docs/说明.md" }), "只有同名已有文件会被覆盖");
-        Check.True(preview.NewPaths.Contains("docs/新文件.txt") && preview.NewPaths.Contains("docs/资料夹/子目录/嵌套.txt"), "新文件清单");
+        Check.True(preview.TargetPaths.Contains("docs/xinwenjian.txt"), "散文件中文名转全拼后进入目标目录");
+        Check.True(preview.TargetPaths.Contains("docs/ziliaojia/zimulu/qiantao.txt"), "中文文件夹与嵌套路径逐段转全拼后保留结构");
+        Check.True(preview.TargetPaths.Contains("docs/ziliaojia/kongmulu/.gitkeep"), "空目录转全拼后生成 .gitkeep");
+        Check.True(preview.TargetPaths.Contains("docs/shuoming.md"), "本地 说明.md 转全拼为 shuoming.md 并匹配已有文件");
+        Check.True(preview.OverwrittenPaths.SequenceEqual(new[] { "docs/shuoming.md" }), "只有转全拼后同名的已有文件会被覆盖");
+        Check.True(preview.NewPaths.Contains("docs/xinwenjian.txt") && preview.NewPaths.Contains("docs/ziliaojia/zimulu/qiantao.txt"), "新文件清单（全拼远端路径）");
+        Check.True(preview.Plan.HasConvertedNames && File.Exists(Path.Combine(local, "新文件.txt")) && Directory.Exists(Path.Combine(local, "资料夹", "空目录")), "转换只影响远端名称，本地中文文件/文件夹保持不变");
 
         var sensitivePreview = repo.PreviewUpload(session, "docs", new List<string> { Path.Combine(local, "id_rsa") });
         Check.Equal(1, sensitivePreview.Plan.SensitiveFiles.Count, "疑似密钥被标记");
@@ -213,7 +258,7 @@ internal static class RepositoryTests
         Check.Equal(1, outcome.GeneratedCount, "1 个空目录标记");
         Check.True(outcome.CommitSha.StartsWith("commit:", StringComparison.Ordinal) && outcome.CommitHtmlUrl.Contains("/commit/"), "返回提交编号与链接");
         Check.Equal("仓库页上传测试", outcome.Message, "提交说明");
-        Check.True(outcome.OverwrittenPaths.Contains("docs/说明.md"), "结果列出被覆盖文件");
+        Check.True(outcome.OverwrittenPaths.Contains("docs/shuoming.md"), "结果列出被覆盖文件（全拼远端名）");
         Check.Equal("upload", api.Commits[^1].Action, "一次上传只生成一个提交");
         Check.Equal("ManYi（LuLu）", api.Commits[^1].AuthorName, "上传提交使用应用内作者");
         Check.Equal("womanyi2023@outlook.com", api.Commits[^1].AuthorEmail, "上传提交作者邮箱");
@@ -223,21 +268,21 @@ internal static class RepositoryTests
 
         var updated = await repo.OpenAsync(null, "tester", "demo", null);
         Check.True(updated.HeadCommitSha != session.HeadCommitSha, "分支头已前进");
-        Check.Equal("新内容：中文", (await repo.ReadFileAsync(updated, "docs/新文件.txt")).Text, "散文件上传内容一致");
-        Check.Equal("嵌套内容", (await repo.ReadFileAsync(updated, "docs/资料夹/子目录/嵌套.txt")).Text, "嵌套文件夹上传内容一致");
-        var marker = await repo.ReadFileAsync(updated, "docs/资料夹/空目录/.gitkeep");
+        Check.Equal("新内容：中文", (await repo.ReadFileAsync(updated, "docs/xinwenjian.txt")).Text, "散文件上传内容一致");
+        Check.Equal("嵌套内容", (await repo.ReadFileAsync(updated, "docs/ziliaojia/zimulu/qiantao.txt")).Text, "嵌套文件夹上传内容一致");
+        var marker = await repo.ReadFileAsync(updated, "docs/ziliaojia/kongmulu/.gitkeep");
         Check.Equal(0L, marker.Size, "空目录标记是零字节文件");
-        Check.Equal("新的说明内容", (await repo.ReadFileAsync(updated, "docs/说明.md")).Text, "同名远程文件被新内容覆盖");
+        Check.Equal("新的说明内容", (await repo.ReadFileAsync(updated, "docs/shuoming.md")).Text, "转全拼后同名的远程文件被新内容覆盖");
         Check.Equal("保留", (await repo.ReadFileAsync(updated, "docs/keep.txt")).Text, "未涉及的已有文件保持不变");
         Check.True(!updated.Files.Any(f => f.Path.Contains("node_modules", StringComparison.Ordinal)), "被忽略内容没有上传");
 
         var preview2 = repo.PreviewUpload(updated, "", new List<string> { Path.Combine(local, "新文件.txt") });
-        Check.Equal("新文件.txt", preview2.TargetPaths.Single(), "上传到根目录");
+        Check.Equal("xinwenjian.txt", preview2.TargetPaths.Single(), "上传到根目录时文件名转全拼");
         api.AddFile("tester", "demo", "main", "external.txt", "别人提交的新文件");
         await Check.ThrowsAsync(() => repo.UploadAsync(updated, preview2, "冲突测试"), "conflict", "分支在会话打开后被更新时拒绝覆盖");
         var after = await repo.OpenAsync(null, "tester", "demo", null);
         Check.True(after.Files.Any(f => f.Path == "external.txt"), "外部提交的文件仍在");
-        Check.True(!after.Files.Any(f => f.Path == "新文件.txt"), "冲突时没有写入本次上传的文件");
+        Check.True(!after.Files.Any(f => f.Path == "xinwenjian.txt"), "冲突时没有写入本次上传的文件");
         await Check.ThrowsAsync(() => { repo.PreviewUpload(after, "../escape", new List<string> { Path.Combine(local, "新文件.txt") }); return Task.CompletedTask; }, "invalid_path", "非法目标目录被拒绝");
     }
 
@@ -260,7 +305,7 @@ internal static class RepositoryTests
         var paths = new List<string> { Path.Combine(local, "大文件.bin"), Path.Combine(local, "带空格 目录"), Path.Combine(local, "小文件.txt") };
         var preview = lfsRepo.PreviewUpload(session, "资料", paths);
         Check.Equal(0, preview.Plan.Errors.Count + preview.Plan.Conflicts.Count, "LFS 预览计划有效：" + string.Join("；", preview.Plan.Errors.Concat(preview.Plan.Conflicts)));
-        Check.True(preview.Plan.LargeFilesForLfs.SequenceEqual(new[] { "大文件.bin", "带空格 目录/大 文件.bin" }), "超过阈值的两个文件进入 LFS：" + string.Join(",", preview.Plan.LargeFilesForLfs));
+        Check.True(preview.Plan.LargeFilesForLfs.SequenceEqual(new[] { "dawenjian.bin", "daikongge mulu/da wenjian.bin" }), "超过阈值的两个文件中文转全拼后进入 LFS：" + string.Join(",", preview.Plan.LargeFilesForLfs));
         Check.Equal(0, preview.Plan.TooLargeFiles.Count, "阈值内的大文件不算超限");
 
         var progress = new List<RepoUploadProgress>();
@@ -268,7 +313,7 @@ internal static class RepositoryTests
         var outcome = await lfsRepo.UploadAsync(session, preview, "仓库页 LFS 上传测试", onProgress: p => progress.Add(p));
         Check.Equal(3, outcome.UploadedPaths, "三个文件计入上传路径");
         Check.Equal(1, api.Commits.Count - commitsBefore, "LFS 对象、指针与 .gitattributes 合并在一个提交里");
-        Check.True(outcome.LfsFiles.Count == 2 && outcome.LfsFiles.Contains("资料/大文件.bin") && outcome.LfsFiles.Contains("资料/带空格 目录/大 文件.bin"), "结果列出两个 LFS 文件：" + string.Join(",", outcome.LfsFiles));
+        Check.True(outcome.LfsFiles.Count == 2 && outcome.LfsFiles.Contains("资料/dawenjian.bin") && outcome.LfsFiles.Contains("资料/daikongge mulu/da wenjian.bin"), "结果列出两个转全拼后的 LFS 文件：" + string.Join(",", outcome.LfsFiles));
         var bigOid = Convert.ToHexString(SHA256.HashData(bigBytes)).ToLowerInvariant();
         var spaceOid = Convert.ToHexString(SHA256.HashData(spaceBytes)).ToLowerInvariant();
         Check.True(api.Calls.Contains("LfsBatch"), "调用了 Git LFS Batch API");
@@ -279,21 +324,21 @@ internal static class RepositoryTests
         Check.Equal(3, progress[^1].CompletedFiles, "完成文件计数包含 LFS 文件");
 
         var updated = await lfsRepo.OpenAsync(null, "tester", "demo", null);
-        var pointerBig = await lfsRepo.ReadFileAsync(updated, "资料/大文件.bin");
+        var pointerBig = await lfsRepo.ReadFileAsync(updated, "资料/dawenjian.bin");
         Check.Equal($"version https://git-lfs.github.com/spec/v1\noid sha256:{bigOid}\nsize {bigBytes.Length}\n", pointerBig.Text, "大文件在仓库中是标准 LFS 指针");
-        var pointerSpace = await lfsRepo.ReadFileAsync(updated, "资料/带空格 目录/大 文件.bin");
+        var pointerSpace = await lfsRepo.ReadFileAsync(updated, "资料/daikongge mulu/da wenjian.bin");
         Check.Equal($"version https://git-lfs.github.com/spec/v1\noid sha256:{spaceOid}\nsize {spaceBytes.Length}\n", pointerSpace.Text, "带空格路径的大文件也是 LFS 指针");
-        Check.Equal("hi", (await lfsRepo.ReadFileAsync(updated, "资料/小文件.txt")).Text, "小文件仍走普通 blob 且内容正确");
+        Check.Equal("hi", (await lfsRepo.ReadFileAsync(updated, "资料/xiaowenjian.txt")).Text, "小文件中文转全拼后仍走普通 blob 且内容正确");
         Check.Equal("保留", (await lfsRepo.ReadFileAsync(updated, "已有.txt")).Text, "已有文件保持不变");
         var expectedAttributes = "*.log text\n" +
-                                 "资料/大文件.bin filter=lfs diff=lfs merge=lfs -text\n" +
-                                 "资料/带空格[[:space:]]目录/大[[:space:]]文件.bin filter=lfs diff=lfs merge=lfs -text\n";
+                                 "资料/dawenjian.bin filter=lfs diff=lfs merge=lfs -text\n" +
+                                 "资料/daikongge[[:space:]]mulu/da[[:space:]]wenjian.bin filter=lfs diff=lfs merge=lfs -text\n";
         Check.Equal(expectedAttributes, (await lfsRepo.ReadFileAsync(updated, ".gitattributes")).Text, "保留已有规则、追加 LFS 规则并转义路径中的空格");
 
         // 同一个 LFS 对象再次上传：Batch 不再返回上传动作，不应重复上传对象或重复追加 .gitattributes 规则。
         var previewAgain = lfsRepo.PreviewUpload(updated, "资料", new List<string> { Path.Combine(local, "大文件.bin") });
         var outcomeAgain = await lfsRepo.UploadAsync(updated, previewAgain, "再次上传同一大文件");
-        Check.True(outcomeAgain.LfsFiles.SequenceEqual(new[] { "资料/大文件.bin" }), "再次上传仍归入 LFS");
+        Check.True(outcomeAgain.LfsFiles.SequenceEqual(new[] { "资料/dawenjian.bin" }), "再次上传仍归入 LFS");
         Check.Equal(2, api.LfsObjects.Count, "已存在的 LFS 对象不重复上传");
         var updatedAgain = await lfsRepo.OpenAsync(null, "tester", "demo", null);
         Check.Equal(expectedAttributes, (await lfsRepo.ReadFileAsync(updatedAgain, ".gitattributes")).Text, "已存在的同一 LFS 规则不重复追加");
@@ -331,7 +376,7 @@ internal static class RepositoryTests
         var session = await repo.OpenAsync(null, "tester", "demo", null);
         var prepared = lfsRepo.PreviewUpload(session, "资料", new List<string> { bigSource, Path.Combine(sourceDir, "小文件.txt") });
         var uploaded = await lfsRepo.UploadAsync(session, prepared, "准备 LFS 文件");
-        Check.True(uploaded.LfsFiles.SequenceEqual(new[] { "资料/大文件.bin" }), "准备阶段通过 Git LFS 上传大文件");
+        Check.True(uploaded.LfsFiles.SequenceEqual(new[] { "资料/dawenjian.bin" }), "准备阶段通过 Git LFS 上传大文件（文件名转全拼）");
         session = await repo.OpenAsync(null, "tester", "demo", null);
         Check.Equal(6, session.Files.Count, "仓库共 6 个文件（含 .gitattributes 与 LFS 指针）");
 
@@ -361,13 +406,13 @@ internal static class RepositoryTests
 
         var lfsDest = Path.Combine(targetRoot, "还原的大文件.bin");
         var lfsProgress = new List<long>();
-        var lfsSingle = await repo.DownloadFileAsync(session, "资料/大文件.bin", lfsDest, p => lfsProgress.Add(p));
+        var lfsSingle = await repo.DownloadFileAsync(session, "资料/dawenjian.bin", lfsDest, p => lfsProgress.Add(p));
         Check.Equal(1, lfsSingle.LfsFiles, "单文件下载识别并还原 Git LFS 对象");
         Check.True((await File.ReadAllBytesAsync(lfsDest)).SequenceEqual(bigBytes), "LFS 文件还原为原始内容（不是指针文本）");
         Check.Equal((long)bigBytes.Length, lfsSingle.Bytes, "LFS 返回原始对象大小");
         Check.Equal((long)bigBytes.Length, lfsProgress[^1], "LFS 下载进度最终为原始对象大小");
         Check.True(api.Calls.Contains("LfsBatchDownload") && api.Calls.Contains("LfsDownload"), "Fake API 收到 LFS 下载请求");
-        Check.Equal($"version https://git-lfs.github.com/spec/v1\noid sha256:{Convert.ToHexString(SHA256.HashData(bigBytes)).ToLowerInvariant()}\nsize {bigBytes.Length}\n", (await repo.ReadFileAsync(session, "资料/大文件.bin")).Text, "仓库中仍是标准 LFS 指针（下载不修改远端）");
+        Check.Equal($"version https://git-lfs.github.com/spec/v1\noid sha256:{Convert.ToHexString(SHA256.HashData(bigBytes)).ToLowerInvariant()}\nsize {bigBytes.Length}\n", (await repo.ReadFileAsync(session, "资料/dawenjian.bin")).Text, "仓库中仍是标准 LFS 指针（下载不修改远端）");
 
         // 文件夹：递归落盘为真实文件夹，不生成 zip / 7z。
         var folderDest = Path.Combine(targetRoot, "下载的资料");
@@ -376,19 +421,19 @@ internal static class RepositoryTests
         Check.Equal(2, folder.Files, "文件夹内 2 个文件全部下载");
         Check.Equal(1, folder.LfsFiles, "文件夹下载还原 1 个 LFS 文件");
         Check.Equal(Path.GetFullPath(folderDest), folder.DestinationPath, "返回目标文件夹路径");
-        Check.True((await File.ReadAllBytesAsync(Path.Combine(folderDest, "大文件.bin"))).SequenceEqual(bigBytes), "文件夹内 LFS 大文件内容逐字节一致");
-        Check.Equal("hi", await File.ReadAllTextAsync(Path.Combine(folderDest, "小文件.txt"), Encoding.UTF8), "文件夹内普通文件保留内容");
+        Check.True((await File.ReadAllBytesAsync(Path.Combine(folderDest, "dawenjian.bin"))).SequenceEqual(bigBytes), "文件夹内 LFS 大文件内容逐字节一致");
+        Check.Equal("hi", await File.ReadAllTextAsync(Path.Combine(folderDest, "xiaowenjian.txt"), Encoding.UTF8), "文件夹内普通文件保留内容");
         var folderFiles = Directory.GetFiles(folderDest, "*", SearchOption.AllDirectories);
         Check.True(folderFiles.Length == 2 && folderFiles.All(f => !f.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) && !f.EndsWith(".7z", StringComparison.OrdinalIgnoreCase)), "文件夹直接下载为目录，不压缩打包");
         Check.True(folderProgress.Count >= 2 && folderProgress[^1].CompletedFiles == 2 && folderProgress[^1].TotalFiles == 2 && Math.Abs(folderProgress[^1].Percent - 100) < 0.001, "文件夹进度到达 100%");
         Check.True(!Directory.EnumerateFiles(folderDest, "*.githubup-part-*", SearchOption.AllDirectories).Any(), "文件夹下载无临时残余");
 
         // 再次下载到同一文件夹：同名文件被覆盖还原，额外文件保留，不删除整个目录。
-        await File.WriteAllTextAsync(Path.Combine(folderDest, "小文件.txt"), "本地改动", new UTF8Encoding(false));
+        await File.WriteAllTextAsync(Path.Combine(folderDest, "xiaowenjian.txt"), "本地改动", new UTF8Encoding(false));
         await File.WriteAllTextAsync(Path.Combine(folderDest, "额外.txt"), "保留我", new UTF8Encoding(false));
         var folderAgain = await repo.DownloadFolderAsync(session, "资料", folderDest);
         Check.Equal(2, folderAgain.Files, "再次下载成功");
-        Check.Equal("hi", await File.ReadAllTextAsync(Path.Combine(folderDest, "小文件.txt"), Encoding.UTF8), "同名本地文件被覆盖为远端内容");
+        Check.Equal("hi", await File.ReadAllTextAsync(Path.Combine(folderDest, "xiaowenjian.txt"), Encoding.UTF8), "同名本地文件被覆盖为远端内容");
         Check.Equal("保留我", await File.ReadAllTextAsync(Path.Combine(folderDest, "额外.txt"), Encoding.UTF8), "目标文件夹内与仓库无关的已有文件保留");
 
         // 根目录下载：保留整个目录层级。
@@ -398,7 +443,7 @@ internal static class RepositoryTests
         Check.Equal(1, all.LfsFiles, "根目录下载同样还原 LFS 文件");
         Check.Equal("下载中文内容", await File.ReadAllTextAsync(Path.Combine(allDest, "docs", "说明.txt"), Encoding.UTF8), "保留嵌套目录层级与中文文件名");
         Check.True((await File.ReadAllBytesAsync(Path.Combine(allDest, "assets", "图片.png"))).SequenceEqual(imageBytes), "嵌套二进制文件正确");
-        Check.True((await File.ReadAllBytesAsync(Path.Combine(allDest, "资料", "大文件.bin"))).SequenceEqual(bigBytes), "嵌套 LFS 文件恢复原始内容");
+        Check.True((await File.ReadAllBytesAsync(Path.Combine(allDest, "资料", "dawenjian.bin"))).SequenceEqual(bigBytes), "嵌套 LFS 文件恢复原始内容");
         Check.True(File.Exists(Path.Combine(allDest, ".gitattributes")), ".gitattributes 等点文件也能下载");
 
         // 远端空目录：创建本地空文件夹，不报错。
@@ -451,10 +496,10 @@ internal static class RepositoryTests
         var session = await splitRepo.OpenAsync(null, "tester", "demo", null);
         var preview = splitRepo.PreviewUpload(session, "资料", new List<string> { Path.Combine(local, "包") });
         Check.Equal(0, preview.Plan.Errors.Count + preview.Plan.Conflicts.Count, "分卷预览计划有效：" + string.Join("；", preview.Plan.Errors.Concat(preview.Plan.Conflicts)));
-        Check.True(preview.Plan.LargeFilesForSplit.SequenceEqual(new[] { "包/超大.bin" }), "仅单个超限文件进入分卷清单：" + string.Join(",", preview.Plan.LargeFilesForSplit));
+        Check.True(preview.Plan.LargeFilesForSplit.SequenceEqual(new[] { "bao/chaoda.bin" }), "仅单个超限文件中文转全拼后进入分卷清单：" + string.Join(",", preview.Plan.LargeFilesForSplit));
         Check.Equal(0, preview.Plan.LargeFilesForLfs.Count + preview.Plan.TooLargeFiles.Count, "其余文件既不进 LFS 也不超限");
-        Check.True(!preview.TargetPaths.Contains("资料/包/超大.bin"), "预览不会声称在原路径写入超大原文件");
-        Check.True(preview.TargetPaths.Contains("资料/包/说明.txt") && preview.TargetPaths.Contains("资料/包/子目录/小文件.bin"), "预览列出其余原文件目标路径");
+        Check.True(!preview.TargetPaths.Contains("资料/bao/chaoda.bin"), "预览不会声称在原路径写入超大原文件");
+        Check.True(preview.TargetPaths.Contains("资料/bao/shuoming.txt") && preview.TargetPaths.Contains("资料/bao/zimulu/xiaowenjian.bin"), "预览列出其余原文件转全拼后的目标路径");
         var expectedVolumes = (int)Math.Ceiling(bigBytes.Length / (double)(100 * 1024));
 
         var progress = new List<RepoUploadProgress>();
@@ -462,27 +507,27 @@ internal static class RepositoryTests
         Check.Equal(3, outcome.UploadedPaths, "上传路径数仍为 3 个原始文件");
         Check.Equal(0, outcome.GeneratedCount, "没有空目录标记");
         Check.Equal(expectedVolumes, outcome.LfsFiles.Count, "只上传了超大单文件对应的分卷（数量正确）");
-        Check.True(outcome.LfsFiles.All(p => p.StartsWith("资料/包/超大.bin.7z.", StringComparison.Ordinal)), "LFS 清单里只有分卷，没有普通文件：" + string.Join(",", outcome.LfsFiles));
+        Check.True(outcome.LfsFiles.All(p => p.StartsWith("资料/bao/chaoda.bin.7z.", StringComparison.Ordinal)), "LFS 清单里只有转全拼的分卷，没有普通文件：" + string.Join(",", outcome.LfsFiles));
         Check.True(progress.Count >= 2 && progress[^1].Percent >= 99.999, "进度到达 100%");
         Check.Equal(1, api.Commits.Count(c => c.Action == "upload"), "所有原文件与分卷合并在一次提交");
 
         var updated = await splitRepo.OpenAsync(null, "tester", "demo", null);
         var paths = updated.Files.Select(f => f.Path).ToList();
-        Check.True(!paths.Contains("资料/包/超大.bin"), "原超大文件不在仓库中（被分卷替代）");
+        Check.True(!paths.Contains("资料/bao/chaoda.bin"), "原超大文件不在仓库中（被全拼分卷替代）");
         Check.True(!paths.Any(p => p.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)), "没有生成或上传任何 zip 压缩包");
-        Check.Equal("正常文本保留原格式", (await splitRepo.ReadFileAsync(updated, "资料/包/说明.txt")).Text, "普通文本保持原格式原内容");
-        var smallRead = await splitRepo.ReadFileAsync(updated, "资料/包/子目录/小文件.bin");
+        Check.Equal("正常文本保留原格式", (await splitRepo.ReadFileAsync(updated, "资料/bao/shuoming.txt")).Text, "普通文本中文名转全拼，内容保持原格式原内容");
+        var smallRead = await splitRepo.ReadFileAsync(updated, "资料/bao/zimulu/xiaowenjian.bin");
         Check.True(smallRead.IsBinary && !smallRead.IsTooLarge, "普通二进制文件以原始二进制存储（不是 LFS 指针文本）");
-        Check.Equal((long)smallBytes.Length, updated.Files.Single(f => f.Path == "资料/包/子目录/小文件.bin").Size, "普通二进制文件大小等于原文件字节数");
+        Check.Equal((long)smallBytes.Length, updated.Files.Single(f => f.Path == "资料/bao/zimulu/xiaowenjian.bin").Size, "普通二进制文件大小等于原文件字节数");
         var attrs = (await splitRepo.ReadFileAsync(updated, ".gitattributes")).Text;
-        var volumeNames = Enumerable.Range(1, expectedVolumes).Select(i => $"资料/包/超大.bin.7z.{i:D3}").ToList();
+        var volumeNames = Enumerable.Range(1, expectedVolumes).Select(i => $"资料/bao/chaoda.bin.7z.{i:D3}").ToList();
         foreach (var volume in volumeNames)
         {
             Check.True(paths.Contains(volume), "仓库中存在分卷文件：" + volume);
             Check.Contains(volume + " filter=lfs diff=lfs merge=lfs -text", attrs, "分卷写入 .gitattributes（LFS）：" + volume);
         }
 
-        Check.True(!attrs.Contains("说明.txt") && !attrs.Contains("小文件.bin") && !attrs.Contains("资料/包/超大.bin filter"), ".gitattributes 不包含普通文件或不存在的原文件");
+        Check.True(!attrs.Contains("shuoming.txt") && !attrs.Contains("xiaowenjian.bin") && !attrs.Contains("资料/bao/chaoda.bin filter"), ".gitattributes 不包含普通文件或不存在的原文件");
         Check.Equal(expectedVolumes, api.LfsObjects.Count, "Fake LFS 对象库只存有分卷对象");
         var restoreDir = Path.Combine(Path.GetDirectoryName(AppPaths.DataDir)!, "还原分卷资料");
         Program.DeleteDirHard(restoreDir);
@@ -504,9 +549,10 @@ internal static class RepositoryTests
         Check.True(totalVolumeBytes >= bigBytes.Length && totalVolumeBytes < bigBytes.Length + 4096, "仅存储分卷总量约等于原文件（未压缩缩小）");
         var outDir = Path.Combine(restoreDir, "out");
         Directory.CreateDirectory(outDir);
-        var unpack = await Program.RunSevenZipAsync(restoreDir, "x", "-y", "-bso0", "-bsp0", "-o" + outDir, Path.Combine(restoreDir, "超大.bin.7z.001"));
+        var unpack = await Program.RunSevenZipAsync(restoreDir, "x", "-y", "-bso0", "-bsp0", "-o" + outDir, Path.Combine(restoreDir, "chaoda.bin.7z.001"));
         Check.Equal(0, unpack.ExitCode, "7z 解压还原分卷失败：" + unpack.StdErr);
-        Check.True((await File.ReadAllBytesAsync(Path.Combine(outDir, "超大.bin"))).SequenceEqual(bigBytes), "从 LFS 对象取回全部分卷并解压后，与原超大单文件逐字节一致");
+        Check.True((await File.ReadAllBytesAsync(Path.Combine(outDir, "超大.bin"))).SequenceEqual(bigBytes), "从 LFS 对象取回全部分卷并解压后，还原出原中文文件名与原超大单文件逐字节一致");
+        Check.True(File.Exists(Path.Combine(local, "包", "超大.bin")), "本地中文源文件名保持不变");
         var workRoot = settings.Current.WorkDir!;
         Check.True(!Directory.Exists(workRoot) || !Directory.EnumerateDirectories(workRoot, "repo-split-*").Any(), "仓库页分卷临时目录已清理");
     }
@@ -571,7 +617,7 @@ internal static class RepositoryTests
     {
         var handler = new FakeHttpHandler();
         using var http = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
-        var client = new GitHubClient(http, "https://api.github.com", "https://uploads.github.com", "GithubUP.Tests/0.5.0");
+        var client = new GitHubClient(http, "https://api.github.com", "https://uploads.github.com", "GithubUP.Tests/0.6.0");
         using var cts = new CancellationTokenSource();
         var token = cts.Token;
 
@@ -770,11 +816,11 @@ internal static class RepositoryTests
             Check.Contains("/commit/", commit.GetProperty("commitUrl").GetString() ?? "", "repo.upload 返回提交链接");
             Check.Equal("回环上传文件和文件夹", api.Commits[^1].Message, "repo.upload 提交说明");
         }
-        using (var read = await Op(new { action = "file.read", owner = "tester", repo = "demo", path = "docs/回环上传.txt" }))
+        using (var read = await Op(new { action = "file.read", owner = "tester", repo = "demo", path = "docs/huihuanshangchuan.txt" }))
         {
             Check.Equal("来自回环上传的新文件", read.RootElement.GetProperty("file").GetProperty("text").GetString(), "repo.upload 后文件可读");
         }
-        using (var read = await Op(new { action = "file.read", owner = "tester", repo = "demo", path = "docs/回环文件夹/内层.txt" }))
+        using (var read = await Op(new { action = "file.read", owner = "tester", repo = "demo", path = "docs/huihuanwenjianjia/neiceng.txt" }))
         {
             Check.Equal("文件夹内容", read.RootElement.GetProperty("file").GetProperty("text").GetString(), "repo.upload 文件夹内容正确");
         }

@@ -41,6 +41,12 @@ public sealed class GitHubAdminService
         }
     }
 
+    /// <summary>获取当前账号可访问的仓库列表（用于快速选择所有者/仓库名及按公开/私人/内部/派生/归档等类型筛选）。</summary>
+    public Task<List<GitHubRepo>> ListAccountRepositoriesAsync(string? accountId, CancellationToken ct = default)
+    {
+        return RunAsync(accountId, (api, token) => api.ListRepositoriesAsync(token, ct));
+    }
+
     public Task<GitHubRepo> UpdateRepoSettingsAsync(string? accountId, string owner, string repo, string? description, bool? isPrivate, string? homepage, bool? archived, CancellationToken ct = default)
     {
         owner = (owner ?? string.Empty).Trim();

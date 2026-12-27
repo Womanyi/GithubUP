@@ -50,6 +50,7 @@ public partial class ReleasesPage : UserControl, INavigable
         _host = host;
         _admin = new GitHubAdminService(AppHost.Accounts, AppHost.Settings);
         AppHost.Accounts.Changed += () => Dispatcher.BeginInvoke(RefreshAccounts);
+        RepoPicker.RepositoryPicked += OnRepositoryPicked;
         Loaded += (_, _) => RefreshAccounts();
         _ready = true;
     }
@@ -66,6 +67,7 @@ public partial class ReleasesPage : UserControl, INavigable
         AccountCombo.ItemsSource = vms;
         var pick = vms.FirstOrDefault(v => v.Info.Id == previous) ?? vms.FirstOrDefault(v => v.Info.IsDefault) ?? vms.FirstOrDefault();
         AccountCombo.SelectedItem = pick;
+        RepoPicker.SetAccount(pick?.Info.Id);
         if (pick is not null && (string.IsNullOrWhiteSpace(OwnerBox.Text) || string.Equals(OwnerBox.Text.Trim(), _lastLoginAuto, StringComparison.OrdinalIgnoreCase)))
         {
             OwnerBox.Text = pick.Info.Login;
@@ -92,6 +94,18 @@ public partial class ReleasesPage : UserControl, INavigable
             OwnerBox.Text = vm.Info.Login;
             _lastLoginAuto = vm.Info.Login;
         }
+
+        RepoPicker.SetAccount(vm.Info.Id);
+    }
+
+    private void OnRepositoryPicked(object? sender, RepoPickedEventArgs e)
+    {
+        var repo = e.Repo;
+        OwnerBox.Text = repo.Owner?.Login ?? repo.FullName.Split('/').FirstOrDefault() ?? string.Empty;
+        RepoBox.Text = repo.Name;
+        _lastLoginAuto = OwnerBox.Text.Trim();
+        SetStatus($"已选择仓库 {repo.FullName}，点击「加载 Releases」查看该仓库的发布。", false);
+        UpdateButtons();
     }
 
     private void Target_TextChanged(object sender, TextChangedEventArgs e)

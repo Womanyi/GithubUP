@@ -10,6 +10,7 @@ public static class AppHost
     public static HistoryService History { get; private set; } = null!;
     public static LogService Log { get; private set; } = null!;
     public static TaskManager Tasks { get; private set; } = null!;
+    public static GitHubAdminService Admin { get; private set; } = null!;
     public static ExtensionManager Extensions { get; private set; } = null!;
     public static LoopbackServer? Server { get; private set; }
     public static string Secret { get; private set; } = string.Empty;
@@ -30,6 +31,7 @@ public static class AppHost
         Settings = new SettingsService();
         History = new HistoryService();
         Tasks = new TaskManager(Accounts, Settings, History, Log);
+        Admin = new GitHubAdminService(Accounts, Settings);
         Extensions = new ExtensionManager(Log);
         Secret = Extensions.EnsureSecret();
         Log.Redactor.AddSecret(Secret);
