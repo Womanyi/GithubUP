@@ -117,6 +117,18 @@ public interface IGitHubRepositoryApi
     Task<GitHubContentFile?> GetFileAsync(string token, string owner, string repo, string path, string gitRef, CancellationToken ct);
     Task<GitHubFileCommit> PutFileAsync(string token, string owner, string repo, string path, string base64Content, string message, string branch, string? existingSha, string authorName, string authorEmail, CancellationToken ct);
     Task<GitHubFileCommit> DeleteFileAsync(string token, string owner, string repo, string path, string sha, string message, string branch, string authorName, string authorEmail, CancellationToken ct);
+    // Git Data API：一次上传多个文件/文件夹只生成一个提交。
+    Task<string> CreateBlobAsync(string token, string owner, string repo, byte[] content, CancellationToken ct);
+    Task<string> CreateTreeAsync(string token, string owner, string repo, string baseTreeSha, IReadOnlyList<GitTreeUploadEntry> entries, CancellationToken ct);
+    Task<string> CreateCommitAsync(string token, string owner, string repo, string message, string treeSha, string parentSha, string authorName, string authorEmail, CancellationToken ct);
+    Task UpdateRefAsync(string token, string owner, string repo, string branch, string commitSha, CancellationToken ct);
+}
+
+public sealed class GitTreeUploadEntry
+{
+    public string Path { get; set; } = string.Empty;
+    public string Sha { get; set; } = string.Empty;
+    public string Mode { get; set; } = "100644";
 }
 
 /// <summary>仓库设置、分支与 Release 管理所需的扩展接口。</summary>
@@ -360,6 +372,68 @@ public sealed class GitHubClient : IGitHubApi, IGitHubRepositoryApi, IGitHubAdmi
             _ = status;
             return commit;
         }
+    }
+
+    public async Task<string> CreateBlobAsync(string token, string owner, string repo, byte[] content, CancellationToken ct)
+    {
+        var body = new Dictionary<string, object?>
+        {
+            ["content"] = Convert.ToBase64String(content),
+            ["encoding"] = "base64",
+        };
+        using var doc = await SendJsonAsync(HttpMethod.Post, $"/repos/{E(owner)}/{E(repo)}/git/blobs", token, body, ct, HttpStatusCode.Created).ConfigureAwait(false);
+        if (doc.RootElement.TryGetProperty("sha", out var sha) && sha.GetString() is { Length: > 0 } value)
+        {
+            return value;
+        }
+
+        throw new UploadException("api", "GitHub 没有返回 blob 的 SHA。");
+    }
+
+    public async Task<string> CreateTreeAsync(string token, string owner, string repo, string baseTreeSha, IReadOnlyList<GitTreeUploadEntry> entries, CancellationToken ct)
+    {
+        var tree = entries.Select(e => new Dictionary<string, object?>
+        {
+            ["path"] = e.Path,
+            ["mode"] = string.IsNullOrEmpty(e.Mode) ? "100644" : e.Mode,
+            ["type"] = "blob",
+            ["sha"] = e.Sha,
+        }).ToList();
+        var body = new Dictionary<string, object?> { ["base_tree"] = baseTreeSha, ["tree"] = tree };
+        using var doc = await SendJsonAsync(HttpMethod.Post, $"/repos/{E(owner)}/{E(repo)}/git/trees", token, body, ct, HttpStatusCode.Created).ConfigureAwait(false);
+        if (doc.RootElement.TryGetProperty("sha", out var sha) && sha.GetString() is { Length: > 0 } value)
+        {
+            return value;
+        }
+
+        throw new UploadException("api", "GitHub 没有返回目录树的 SHA。");
+    }
+
+    public async Task<string> CreateCommitAsync(string token, string owner, string repo, string message, string treeSha, string parentSha, string authorName, string authorEmail, CancellationToken ct)
+    {
+        var identity = new Dictionary<string, string> { ["name"] = authorName, ["email"] = authorEmail };
+        var body = new Dictionary<string, object?>
+        {
+            ["message"] = message,
+            ["tree"] = treeSha,
+            ["parents"] = new[] { parentSha },
+            ["author"] = identity,
+            ["committer"] = identity,
+        };
+        using var doc = await SendJsonAsync(HttpMethod.Post, $"/repos/{E(owner)}/{E(repo)}/git/commits", token, body, ct, HttpStatusCode.Created).ConfigureAwait(false);
+        if (doc.RootElement.TryGetProperty("sha", out var sha) && sha.GetString() is { Length: > 0 } value)
+        {
+            return value;
+        }
+
+        throw new UploadException("api", "GitHub 没有返回提交的 SHA。");
+    }
+
+    public async Task UpdateRefAsync(string token, string owner, string repo, string branch, string commitSha, CancellationToken ct)
+    {
+        var encoded = string.Join("/", branch.Split('/').Select(Uri.EscapeDataString));
+        var body = new Dictionary<string, object?> { ["sha"] = commitSha, ["force"] = false };
+        await SendJsonAllowAsync(new HttpMethod("PATCH"), $"/repos/{E(owner)}/{E(repo)}/git/refs/heads/{encoded}", token, body, ct, HttpStatusCode.OK).ConfigureAwait(false);
     }
 
     private static GitHubFileCommit ParseFileCommit(JsonDocument? doc, string action, string path)

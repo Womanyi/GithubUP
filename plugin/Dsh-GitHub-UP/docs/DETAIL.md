@@ -20,7 +20,7 @@
 
 调用即上传，不再二次确认。返回内容只有结果摘要、链接、路径数量与忽略数量；失败时附带已脱敏的日志尾部与原因。
 
-## 0.2.0：仓库、文件、分支与 Release 操作
+## 0.2.0 起：仓库、文件、分支与 Release 操作（0.3.0 新增 `repo.upload`）
 
 工具 `github_up` 新增可选参数 `action`（省略或 `upload` 时行为与旧版一致，按 `mode` 上传）。其余操作也由本机 GithubUP 执行，不额外需要令牌：
 
@@ -29,6 +29,7 @@
 | `repo.get` | `owner`、`repo`、可选 `branch` | 访问仓库，返回仓库信息、分支列表、当前分支与文件树 |
 | `repo.update` | `description`、`homepage`、`visibility`（public/private）、`archived` 中任意若干项 | 修改仓库设置 |
 | `repo.delete` | 必须 `confirm=true` | 永久删除整个仓库（不可恢复） |
+| `repo.upload` | `paths`（本机文件/文件夹绝对路径列表）、可选 `path`（目标目录，留空为根目录）、`branch`、`message` | 把本地文件/文件夹一次提交上传到仓库当前分支的目标目录；文件夹保留自身名字与结构，空目录生成 `.gitkeep`；沿用忽略规则与 100MB 限制；疑似密钥文件直接拒绝；同名远程文件会被覆盖，操作前请先用 `repo.get` 查看现有文件 |
 | `file.read` | `path`、可选 `branch` | 读取文件；文本返回 `file.text`、`file.sha`、`file.size`、可编辑状态；二进制/超大文件只返回原因 |
 | `file.write` | `path`、`content`、可选 `branch`/`message`/`sha` | 新建（省略 `sha`）或更新（必须传当前 `sha`）UTF-8 文本文件；每次生成一次提交 |
 | `file.delete` | `path`、`sha`、可选 `branch`/`message` | 删除文件并生成一次提交 |

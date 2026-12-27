@@ -18,7 +18,7 @@ if ($env:SEVENZIP) { $sevenZip = $env:SEVENZIP } else { $sevenZip = Join-Path $s
 if ($env:ISCC) { $iscc = $env:ISCC } else { $iscc = Join-Path $sdkRoot 'innosetup-6.4.3\app\ISCC.exe' }
 $pack = Join-Path $repo 'pack'
 $publish = Join-Path $pack 'publish-fdd'
-$version = '0.2.0'
+$version = '0.3.0'
 if (-not (Test-Path (Join-Path $publish 'GithubUP.exe'))) { throw '找不到 pack\publish-fdd，请先运行 scripts\build.ps1。' }
 if (-not (Test-Path (Join-Path $publish 'git\cmd\git.exe'))) { throw '发布目录里没有内置 PortableGit，请先运行 scripts\build.ps1。' }
 if (Test-Path (Join-Path $publish 'coreclr.dll')) { throw '发布目录里出现了 coreclr.dll；本脚本只产出不含自包含 .NET 运行时的框架依赖版。' }

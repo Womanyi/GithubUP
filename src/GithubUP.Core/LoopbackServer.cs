@@ -64,6 +64,7 @@ public sealed class GitOperationRequest
     public string? Branch { get; set; }
     public string? From { get; set; }
     public string? Path { get; set; }
+    public List<string>? Paths { get; set; }
     public string? Content { get; set; }
     public string? Sha { get; set; }
     public string? Message { get; set; }
@@ -505,6 +506,32 @@ public sealed class LoopbackServer : IAsyncDisposable
                 res["commit"] = CommitDto(outcome);
                 return res;
             }
+            case "repo.upload":
+            {
+                var session = await _repositories.OpenAsync(op.AccountId, owner, repo, branch, ct).ConfigureAwait(false);
+                if (session.IsEmpty)
+                {
+                    throw new UploadException("invalid_args", "空仓库暂时不能通过此操作上传：请先到 GithubUP 的「上传」页用快速上传推送第一次提交。");
+                }
+
+                var preview = _repositories.PreviewUpload(session, op.Path ?? string.Empty, op.Paths ?? new List<string>());
+                var outcome = await _repositories.UploadAsync(session, preview, op.Message, allowSensitive: false, onProgress: null, ct).ConfigureAwait(false);
+                var targetDir = string.IsNullOrEmpty(preview.TargetDirectory) ? "根目录" : preview.TargetDirectory;
+                var res = Ok(action, $"已上传 {outcome.UploadedPaths} 个文件{(outcome.GeneratedCount > 0 ? $"、{outcome.GeneratedCount} 个空目录标记" : string.Empty)} 到 {owner}/{repo}@{session.Branch} 的{targetDir}，提交 {Short(outcome.CommitSha)}。");
+                res["branch"] = session.Branch;
+                res["commit"] = new Dictionary<string, object?>
+                {
+                    ["action"] = "upload",
+                    ["path"] = preview.TargetDirectory,
+                    ["commitSha"] = outcome.CommitSha,
+                    ["commitUrl"] = outcome.CommitHtmlUrl,
+                    ["files"] = outcome.UploadedPaths,
+                    ["generated"] = outcome.GeneratedCount,
+                    ["bytes"] = outcome.TotalBytes,
+                    ["overwritten"] = outcome.OverwrittenPaths,
+                };
+                return res;
+            }
             case "branch.create":
             {
                 var created = await _admin.CreateBranchAsync(op.AccountId, owner, repo, op.Branch ?? string.Empty, op.From, ct).ConfigureAwait(false);
@@ -562,7 +589,7 @@ public sealed class LoopbackServer : IAsyncDisposable
                 return res;
             }
             default:
-                throw new UploadException("invalid_args", "未知的 action：" + (op.Action ?? "(空)") + "。可用：repo.get、repo.update、repo.delete、file.read、file.write、file.delete、branch.create、branch.delete、release.list、release.create、release.update、release.delete、release.delete_asset。");
+                throw new UploadException("invalid_args", "未知的 action：" + (op.Action ?? "(空)") + "。可用：repo.get、repo.update、repo.delete、repo.upload、file.read、file.write、file.delete、branch.create、branch.delete、release.list、release.create、release.update、release.delete、release.delete_asset。");
         }
     }
 

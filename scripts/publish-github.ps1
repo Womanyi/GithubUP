@@ -7,7 +7,7 @@
     $env:GITHUBUP_PUBLISH_TOKEN = 'github_pat_...'   或   github_pat_... 经典 ghp_... 均可
     powershell -NoProfile -ExecutionPolicy Bypass -File scripts\publish-github.ps1
 
-  默认：仓库 GithubUP 私人可见；发布 v0.2.0；上传 pack\ 下的 fdd 安装包与绿色包。
+  默认：仓库 GithubUP 私人可见；发布 v0.3.0；上传 pack\ 下的 fdd 安装包与绿色包。
   如仓库已存在：只更新源码（--ff 推送）并覆盖同名 Release 附件。
 #>
 param(
@@ -17,7 +17,7 @@ param(
     [switch]$Public,
     [switch]$SkipSource,
     [switch]$SkipRelease,
-    [string]$Tag = 'v0.2.0',
+    [string]$Tag = 'v0.3.0',
     [string]$SetupFile = '',
     [string]$PortableFile = ''
 )
@@ -26,12 +26,12 @@ $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path -Parent $PSScriptRoot
 Set-Location $repoRoot
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-$version = '0.2.0'
+$version = '0.3.0'
 if (-not $Token) { throw '没有 GitHub 令牌：请设置环境变量 GITHUBUP_PUBLISH_TOKEN（或传 -Token），然后重新运行。' }
 
 $apiHeaders = @{
     Authorization = "Bearer $Token"
-    'User-Agent' = 'GithubUP-Publisher/0.2.0'
+    'User-Agent' = 'GithubUP-Publisher/0.3.0'
     Accept = 'application/vnd.github+json'
     'X-GitHub-Api-Version' = '2022-11-28'
 }
@@ -182,7 +182,7 @@ GithubUP $version · 发布说明
 发布形态：框架依赖版（不含自包含 .NET 运行时）。目标电脑需要先安装 .NET 8 Desktop Runtime（x64）：https://dotnet.microsoft.com/download/dotnet/8.0
 Git 已随包内置 PortableGit，安装时会为当前用户配置 PATH（只追加 git\cmd）与 GITHUBUP_GIT_PATH，卸载时移除。
 
-本次更新：新增「仓库」页（访问指定仓库、图形化编辑文本文件、修改仓库设置与删除仓库）；新增「Releases」页（列出/新建/修改/删除 Release 与附件，上传附件复用发布附件流程）；DSH 插件新增仓库/文件/分支/Release 管理操作。
+本次更新：仓库页支持直接上传本地文件与文件夹到当前目录（多个文件合成一个提交、文件夹保留结构、空目录生成 .gitkeep、同名远程文件覆盖前确认）；DSH 插件新增 repo.upload 操作；保留仓库访问/图形化编辑、仓库设置与删除、Releases 管理等功能。
 
 附件：
 - GithubUP-$version-win-x64-fdd-setup.exe：Inno Setup 安装包（当前用户安装，自带 PortableGit，含协议、免责声明、扩展文件与文档）
@@ -200,7 +200,7 @@ Git 已随包内置 PortableGit，安装时会为当前用户配置 PATH（只�
     $existing = Invoke-Api -Method Get -Path "/repos/$Owner/$Repo/releases/$($release.id)/assets?per_page=100"
     $uploadHeaders = @{
         Authorization = "Bearer $Token"
-        'User-Agent' = 'GithubUP-Publisher/0.2.0'
+        'User-Agent' = 'GithubUP-Publisher/0.3.0'
         Accept = 'application/vnd.github+json'
         'X-GitHub-Api-Version' = '2022-11-28'
     }

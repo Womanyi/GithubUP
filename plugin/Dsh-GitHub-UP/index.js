@@ -23,7 +23,7 @@ export const inject = ['tools']
 const DESCRIPTION = [
   'GithubUP 统一工具：既能上传本机文件/文件夹，也能访问、浏览、编辑指定 GitHub 仓库，管理分支与 Release；全部由本机 GithubUP 执行。调用即执行，不会在工具内部再次确认。',
   '一、上传（省略 action 或 action=upload）：mode=quick 提交到指定分支，仓库不存在时创建（省略 visibility 或 public 为公开，显式 private 才是私人）；mode=sync 在本地已有 Git 仓库里提交并 push（分歧时停止，绝不强推）；mode=release 把文件作为 Release 附件上传，文件夹先打成一个 .zip，tag 没有 Release 时自动创建。paths 必须是本机绝对路径，文件/文件夹/混合均可，sync 只接受一个 Git 仓库目录。',
-  '二、访问与编辑仓库（action 指定，调用即生效）：repo.get 访问仓库并返回仓库信息、分支列表与文件树；repo.update 修改 description/homepage/visibility(public|private)/archived；repo.delete 删除整个仓库（必须 confirm=true，不可恢复）；file.read 读取文件；file.write 新建或更新 UTF-8 文本文件（新建省略 sha，更新必须传当前 sha；content 为完整新内容；可用 branch 指定分支，默认仓库默认分支）；file.delete 删除文件（需要 path、sha、branch 可选）；branch.create 从 from 分支（默认默认分支）创建 branch；branch.delete 删除非默认分支。',
+  '二、访问与编辑仓库（action 指定，调用即生效）：repo.get 访问仓库并返回仓库信息、分支列表与文件树；repo.update 修改 description/homepage/visibility(public|private)/archived；repo.delete 删除整个仓库（必须 confirm=true，不可恢复）；repo.upload 把本机文件/文件夹（paths）一次提交上传到指定分支的目标目录 path（空为根目录；文件夹保留自己的名字，空目录生成 .gitkeep，整次上传只有一个提交；覆盖同名远程文件前请先用 repo.get 核对）；file.read 读取文件；file.write 新建或更新 UTF-8 文本文件（新建省略 sha，更新必须传当前 sha；content 为完整新内容；可用 branch 指定分支，默认仓库默认分支）；file.delete 删除文件（需要 path、sha、branch 可选）；branch.create 从 from 分支（默认默认分支）创建 branch；branch.delete 删除非默认分支。',
   '三、Release 管理：release.list 列出 Releases 与附件；release.create 新建（tag、name、body、draft、prerelease）；release.update 修改（releaseId 必填，可改 tag/name/body/draft/prerelease）；release.delete 删除 Release（releaseId 且 confirm=true；不会删除 git tag）；release.delete_asset 删除单个附件（assetId 且 confirm=true）；上传附件用 mode=release。',
   '限制：不允许强推；普通 Git 上传拒绝单文件超过 100MB 与疑似密钥文件名；图形编辑只支持 UTF-8 文本且单文件约 1MB 以内。GitHub 管理/删除类操作需要令牌具备相应权限（如 Administration 写权限或 delete_repo 范围），权限不足会原样返回原因。',
   'GitHub Token 只在 GithubUP 里，不在工具参数里，也不要向本工具提供令牌。',
@@ -34,8 +34,8 @@ const PARAMETERS = {
   properties: {
     action: {
       type: 'string',
-      enum: ['upload', 'repo.get', 'repo.update', 'repo.delete', 'file.read', 'file.write', 'file.delete', 'branch.create', 'branch.delete', 'release.list', 'release.create', 'release.update', 'release.delete', 'release.delete_asset'],
-      description: '省略或 upload：按 mode 上传/同步/发布附件。repo.get 访问仓库；repo.update 修改仓库设置；repo.delete 删除仓库（confirm=true）；file.read/file.write/file.delete 读写删文件；branch.create/branch.delete 管理分支；release.list/create/update/delete/delete_asset 管理 Releases。',
+      enum: ['upload', 'repo.get', 'repo.update', 'repo.delete', 'repo.upload', 'file.read', 'file.write', 'file.delete', 'branch.create', 'branch.delete', 'release.list', 'release.create', 'release.update', 'release.delete', 'release.delete_asset'],
+      description: '省略或 upload：按 mode 上传/同步/发布附件。repo.get 访问仓库；repo.update 修改仓库设置；repo.delete 删除仓库（confirm=true）；repo.upload 把本机文件/文件夹上传到指定分支的目录；file.read/file.write/file.delete 读写删文件；branch.create/branch.delete 管理分支；release.list/create/update/delete/delete_asset 管理 Releases。',
     },
     mode: {
       type: 'string',
@@ -45,7 +45,7 @@ const PARAMETERS = {
     paths: {
       type: 'array',
       items: { type: 'string' },
-      description: '一个或多个本机绝对路径，文件或文件夹均可，支持中文路径。quick/release 可混合多选；sync 只接受一个本地 Git 仓库目录。',
+      description: '一个或多个本机绝对路径，文件或文件夹均可，支持中文路径。mode=quick/release 可混合多选；mode=sync 只接受一个本地 Git 仓库目录；action=repo.upload 时为一个或多个要上传到仓库的文件/文件夹（文件夹保留自己的名字，忽略规则与 100MB 限制同样生效）。',
     },
     owner: {
       type: 'string',
@@ -72,7 +72,7 @@ const PARAMETERS = {
       enum: ['public', 'private'],
       description: '上传时：省略或 public 为公开（默认），显式 private 才创建私人仓库。repo.update 时：public/private 修改已存在仓库的可见性（需要管理员令牌权限）。',
     },
-    path: { type: 'string', description: 'file.read/file.write/file.delete 的仓库内相对路径，如 docs/说明.md（正斜杠）。' },
+    path: { type: 'string', description: 'file.read/file.write/file.delete 的仓库内相对路径，如 docs/说明.md（正斜杠）；repo.upload 时表示上传到哪个目标目录（留空为根目录，如 docs）。' },
     content: { type: 'string', description: 'file.write 的完整 UTF-8 文本内容；空字符串表示清空文件。' },
     sha: { type: 'string', description: 'file.write 更新已有文件、file.delete 删除文件所需的当前文件 blob SHA（先 file.read 或 repo.get 获取）。新建文件不要传 sha。' },
     from: { type: 'string', description: 'branch.create 的来源分支；留空用仓库默认分支的最新提交。' },
@@ -221,7 +221,7 @@ async function ensureRunning(config, base) {
   return { ok: false, error: '已尝试启动本机 GithubUP，但 30 秒内没有等到它开始监听。请手动打开 GithubUP 检查端口，或在「连接」页重新启用扩展。' }
 }
 
-const OPS_ACTIONS = ['repo.get', 'repo.update', 'repo.delete', 'file.read', 'file.write', 'file.delete', 'branch.create', 'branch.delete', 'release.list', 'release.create', 'release.update', 'release.delete', 'release.delete_asset']
+const OPS_ACTIONS = ['repo.get', 'repo.update', 'repo.delete', 'repo.upload', 'file.read', 'file.write', 'file.delete', 'branch.create', 'branch.delete', 'release.list', 'release.create', 'release.update', 'release.delete', 'release.delete_asset']
 
 function validateArgs(args) {
   if (!args || typeof args !== 'object') return '缺少参数。'
@@ -240,6 +240,7 @@ function validateArgs(args) {
     if (typeof args.path !== 'string' || args.path.trim() === '') return `${action} 需要 path（仓库内相对路径）。`
   }
   if (action === 'file.write' && typeof args.content !== 'string') return 'file.write 需要 content 字符串（完整的新内容）。'
+  if (action === 'repo.upload' && (!Array.isArray(args.paths) || args.paths.length === 0 || args.paths.some((p) => typeof p !== 'string' || p.trim() === ''))) return 'repo.upload 需要 paths（一个或多个本机文件/文件夹绝对路径）。'
   if (action === 'file.delete' && (typeof args.sha !== 'string' || args.sha.trim() === '')) return 'file.delete 需要 sha（当前文件 SHA，可先用 file.read 获取）。'
   if (action === 'branch.create' || action === 'branch.delete') {
     if (typeof args.branch !== 'string' || args.branch.trim() === '') return `${action} 需要 branch。`
@@ -257,6 +258,7 @@ function buildOperationBody(args, action) {
     if (typeof args[key] === 'string') body[key] = args[key]
   }
   if (typeof args.content === 'string') body.content = args.content
+  if (Array.isArray(args.paths)) body.paths = args.paths
   for (const key of ['draft', 'prerelease', 'archived', 'confirm']) {
     if (typeof args[key] === 'boolean') body[key] = args[key]
   }

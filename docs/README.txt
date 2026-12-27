@@ -1,4 +1,4 @@
-GithubUP · 使用说明（0.2.0）
+GithubUP · 使用说明（0.3.0）
 
 开发者：ManYi（LuLu）　邮箱：womanyi2023@outlook.com　许可证：GPL-3.0-or-later
 
@@ -46,6 +46,11 @@ GithubUP · 使用说明（0.2.0）
   二进制文件、非 UTF-8 文本或超过约 1MB 的文件只读显示原因，不能在此编辑（可点击「在浏览器打开」查看或下载；删除仍可用）。
 · 「仓库设置与删除…」可修改仓库描述、主页、公开/私人可见性与归档状态；永久删除仓库需要在弹窗中输入完整仓库名（owner/repo）并再次确认。
   修改可见性、删除仓库等需要令牌具备 Administration 写权限（经典令牌通常需要 repo 范围，删除仓库通常还需 delete_repo 范围）；权限不足时会明确提示，不会绕过 GitHub 限制。
+· 在仓库中上传本地文件/文件夹：先浏览到目标文件夹（根目录也可），点击左侧「上传文件」或「上传文件夹」选择一个或多个本地条目。
+  上传目标是当前仓库的当前分支的当前目录：散文件直接放在该目录下，文件夹保留自己的名字与内部结构，空文件夹生成 .gitkeep。
+  一次上传的所有文件合并为一次提交（提交说明使用默认 Upload via GithubUP；提交作者沿用设置）；沿用忽略规则与单文件 100MB 限制。
+  发现疑似密钥/证书文件会先询问（默认不上传）；目标位置已有同名远程文件会列出并确认是否覆盖；分支在打开仓库后被他人更新时会拒绝覆盖并提示刷新。
+  上传过程中状态栏显示当前文件与进度百分比，成功后自动刷新目录并重新载入当前打开的文本文件。空仓库（尚无任何提交）请先在「上传」页用快速上传推送第一次提交。
 
 三之三、Releases 页（查看、修改、删除与上传附件）
 · 在左侧点击「Releases」，填写账号、所有者与仓库名后点击「加载 Releases」，左侧列出该仓库的 Release（含草稿/预发布标记与附件数量）。
@@ -68,11 +73,11 @@ GithubUP · 使用说明（0.2.0）
 卸载时会连同 %AppData%\GithubUP 一起删除。卸载不会删除你的项目文件夹、你系统上原有的 Git、已上传到 GitHub 的内容或共享运行库文件夹。
 绿色版：在「关于与协议」页可以删除本机账号数据并打开绿色目录，再手工删除解压目录。
 
-五、连接 DeepSeek Harness（可选扩展 Dsh-GitHub-UP 0.2.0）
+五、连接 DeepSeek Harness（可选扩展 Dsh-GitHub-UP 0.3.0）
 安装 GithubUP 时不会启用扩展。要启用，请打开 GithubUP →「连接」页 →「启用扩展」。
 启用后请新开一个 DeepSeek Harness 会话，即可使用工具 github_up。它调用即执行，不再二次确认，默认新建公开仓库，只有显式指定 private 才是私人。
-除原有的 mode=quick/sync/release 上传外，0.2.0 还支持通过 action 访问/修改/删除仓库、读写删文件、管理分支与 Releases：
-  repo.get、repo.update、repo.delete(confirm=true)、file.read、file.write、file.delete、branch.create、branch.delete、
+除原有的 mode=quick/sync/release 上传外，0.3.0 还支持通过 action 访问/修改/删除仓库、读写删文件、上传本地文件/文件夹到仓库、管理分支与 Releases：
+  repo.get、repo.update、repo.delete(confirm=true)、repo.upload、file.read、file.write、file.delete、branch.create、branch.delete、
   release.list、release.create、release.update、release.delete(confirm=true)、release.delete_asset(confirm=true)。
 所有操作都由本机 GithubUP 执行，权限不足时会返回 GitHub 的原因；删除仓库/Release/附件必须显式传 confirm=true。
 扩展不保存、不读取 GitHub Token，也不自己执行 git 或调用 GitHub API；所有上传由本机 GithubUP 执行。

@@ -116,6 +116,8 @@ public partial class RepositoryPage : UserControl, INavigable
         var validTarget = NameValidator.ValidateOwner(OwnerBox.Text) is null && NameValidator.ValidateRepoName(RepoBox.Text) is null;
         OpenRepoButton.IsEnabled = !_busy && (_session is not null || validTarget);
         NewFileButton.IsEnabled = !_busy && _session is not null && !_session.IsEmpty;
+        UploadFilesButton.IsEnabled = !_busy && _session is not null && !_session.IsEmpty;
+        UploadFoldersButton.IsEnabled = !_busy && _session is not null && !_session.IsEmpty;
         UpButton.IsEnabled = !_busy && _session is not null && _currentDir.Length > 0;
         RepoSettingsButton.IsEnabled = !_busy && _session is not null && hasAccount;
         SaveButton.IsEnabled = !_busy && ((_isNewFile && !string.IsNullOrWhiteSpace(FilePathBox.Text)) || (_file is not null && _file.Editable));
@@ -917,6 +919,153 @@ public partial class RepositoryPage : UserControl, INavigable
             SyncSessionToUi(_session);
             SetStatus("仓库设置已更新 · " + RepoSummary(_session), false, true);
             AppHost.Log.Info($"仓库页面更新仓库设置 {_session.Repo.FullName}");
+        }
+    }
+
+    private void UploadFilesButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_busy || _session is null || _session.IsEmpty) return;
+        var dirLabel = _currentDir.Length == 0 ? "根目录" : "/" + _currentDir;
+        var dialog = new Microsoft.Win32.OpenFileDialog { Multiselect = true, Title = $"选择要上传到 {dirLabel} 的文件", Filter = "所有文件 (*.*)|*.*" };
+        if (dialog.ShowDialog(Window.GetWindow(this)) == true)
+        {
+            _ = UploadLocalPathsAsync(dialog.FileNames);
+        }
+    }
+
+    private void UploadFoldersButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_busy || _session is null || _session.IsEmpty) return;
+        var dirLabel = _currentDir.Length == 0 ? "根目录" : "/" + _currentDir;
+        var dialog = new Microsoft.Win32.OpenFolderDialog { Multiselect = true, Title = $"选择要上传到 {dirLabel} 的文件夹" };
+        if (dialog.ShowDialog(Window.GetWindow(this)) == true)
+        {
+            _ = UploadLocalPathsAsync(dialog.FolderNames);
+        }
+    }
+
+    /// <summary>把本地文件/文件夹一次提交上传到当前仓库的当前目录（文件夹保留自身名字；沿用忽略规则与敏感文件确认）。</summary>
+    private async Task UploadLocalPathsAsync(IReadOnlyList<string> paths)
+    {
+        if (_busy || _session is null || paths.Count == 0) return;
+        if (_session.IsEmpty)
+        {
+            SetStatus("空仓库暂时不能在这里上传，请先到「上传」页用快速上传推送第一次提交。", true);
+            return;
+        }
+
+        if (!await ConfirmDiscardAsync()) return;
+        if (_dirty)
+        {
+            // 使用者已确认放弃未保存的文本修改
+            if (_isNewFile)
+            {
+                ClearEditor();
+            }
+            else if (_file is not null)
+            {
+                _settingEditor = true;
+                EditorBox.Text = _originalText;
+                _settingEditor = false;
+            }
+
+            _dirty = false;
+            UpdateFileInfo();
+            UpdateButtons();
+        }
+
+        RepoUploadPreview preview;
+        try
+        {
+            preview = _service.PreviewUpload(_session, _currentDir, paths.ToList());
+        }
+        catch (UploadException ex)
+        {
+            SetStatus(ex.Message, true);
+            ShowError("无法上传", ex);
+            return;
+        }
+
+        var plan = preview.Plan;
+        if (plan.Errors.Count > 0 || plan.Conflicts.Count > 0 || plan.TooLargeFiles.Count > 0)
+        {
+            var message = string.Join("\n", plan.Errors.Concat(plan.Conflicts).Distinct());
+            SetStatus(message, true);
+            MessageBox.Show(Window.GetWindow(this), message, "无法上传", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+
+        var filesCount = plan.Files.Count;
+        var generated = plan.GeneratedPaths.Count;
+        var dirLabel = string.IsNullOrEmpty(preview.TargetDirectory) ? "根目录" : "/" + preview.TargetDirectory;
+        var allowSensitive = false;
+        if (plan.SensitiveFiles.Count > 0)
+        {
+            var sample = string.Join("\n  ", plan.SensitiveFiles.Take(8));
+            var more = plan.SensitiveFiles.Count > 8 ? $"\n  …等 {plan.SensitiveFiles.Count} 个" : string.Empty;
+            var answer = MessageBox.Show(Window.GetWindow(this),
+                $"发现疑似密钥或证书文件：\n  {sample}{more}\n\n这些文件通常不应该上传到仓库。仍要把它们上传到 {dirLabel} 吗？",
+                "疑似密钥文件", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No);
+            if (answer != MessageBoxResult.Yes) return;
+            allowSensitive = true;
+        }
+
+        if (preview.OverwrittenPaths.Count > 0)
+        {
+            var list = string.Join("\n  ", preview.OverwrittenPaths.Take(8));
+            var more = preview.OverwrittenPaths.Count > 8 ? $"\n  …等 {preview.OverwrittenPaths.Count} 个" : string.Empty;
+            var answer = MessageBox.Show(Window.GetWindow(this),
+                $"目标位置已有 {preview.OverwrittenPaths.Count} 个同名文件，本次上传会覆盖它们：\n  {list}{more}\n\n目标：{_session.Repo.FullName} @ {_session.Branch} · {dirLabel}\n将作为一次提交推送。确定覆盖并上传吗？",
+                "确认覆盖并上传", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No);
+            if (answer != MessageBoxResult.Yes) return;
+        }
+
+        var branch = _session.Branch;
+        var repoName = _session.Repo.FullName;
+        SetBusy(true, $"正在上传 {filesCount} 个文件到 {dirLabel}…");
+        RepoUploadOutcome? outcome = null;
+        try
+        {
+            Action<RepoUploadProgress> progress = p => Dispatcher.BeginInvoke(() =>
+            {
+                if (_busy)
+                {
+                    SetStatus($"正在上传（{p.Percent:0}%）：{p.CurrentItem}（{p.CompletedFiles}/{p.TotalFiles}）", false);
+                }
+            });
+            outcome = await _service.UploadAsync(_session, preview, null, allowSensitive, progress);
+            AppHost.Log.Info($"仓库页面上传 {outcome.UploadedPaths} 个文件到 {repoName}@{branch} {dirLabel}，提交 {ShortSha(outcome.CommitSha)}");
+            var updated = await _service.RefreshAsync(_session);
+            SyncSessionToUi(updated);
+            _currentDir = preview.TargetDirectory;
+            RefreshDirectory();
+            if (_file is not null && !_isNewFile && !_dirty)
+            {
+                await OpenFileInternalAsync(_file.Path, keepBusy: true);
+            }
+
+            SetBusy(false);
+            var extra = outcome.GeneratedCount > 0 ? $"、{outcome.GeneratedCount} 个空目录标记" : string.Empty;
+            var overwritten = outcome.OverwrittenPaths.Count > 0 ? $"、覆盖 {outcome.OverwrittenPaths.Count} 个已有文件" : string.Empty;
+            SetStatus($"已上传 {outcome.UploadedPaths} 个文件{extra}{overwritten}到 {dirLabel} · 提交 {ShortSha(outcome.CommitSha)}（分支 {_session.Branch}）", false, true);
+        }
+        catch (UploadException ex)
+        {
+            SetBusy(false);
+            if (outcome is not null && !string.IsNullOrEmpty(outcome.CommitSha))
+            {
+                SetStatus($"已提交 {ShortSha(outcome.CommitSha)}，但刷新列表失败：{ex.Message} 请点击「刷新」。", true);
+            }
+            else
+            {
+                SetStatus(ex.Message, true);
+                ShowError("上传失败", ex);
+            }
+        }
+        catch (Exception ex)
+        {
+            SetBusy(false);
+            SetStatus(outcome is not null ? $"已提交 {ShortSha(outcome.CommitSha)}，但刷新失败：{ex.Message}" : "上传失败：" + ex.Message, true);
         }
     }
 }

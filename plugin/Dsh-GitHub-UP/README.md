@@ -2,7 +2,7 @@
 
 DeepSeek Harness 扩展：让会话里的工具 `github_up` 把文件与文件夹直接交给本机 **GithubUP** 上传。
 
-- 显示名：Dsh-GitHub-UP　版本：0.2.0
+- 显示名：Dsh-GitHub-UP　版本：0.3.0
 - 包名：`@local/dsh-github-up`　行 id：`dsh-github-up`
 - 开发者：ManYi（LuLu）　邮箱：womanyi2023@outlook.com
 - 许可证：GPL-3.0-or-later
@@ -17,7 +17,7 @@ DeepSeek Harness 扩展：让会话里的工具 `github_up` 把文件与文件�
 2. 把 `@local/dsh-github-up` 加入该配置的启用列表；
 3. 把 `GithubUP.exe` 的完整路径、回环端口与配对口令写入 `%AppData%\GithubUP\extension.json`。
 
-然后新开一个 DSH 会话，就能看到工具 `github_up`。0.2.0 起除上传外，还支持 `action`：`repo.get/repo.update/repo.delete`、`file.read/file.write/file.delete`、`branch.create/branch.delete`、`release.list/release.create/release.update/release.delete/release.delete_asset`；详见 [docs/DETAIL.md](docs/DETAIL.md)。
+然后新开一个 DSH 会话，就能看到工具 `github_up`。0.3.0 起除上传外，还支持 `action`：`repo.get/repo.update/repo.delete/repo.upload`、`file.read/file.write/file.delete`、`branch.create/branch.delete`、`release.list/release.create/release.update/release.delete/release.delete_asset`；`repo.upload` 可把本机文件与文件夹一次提交上传到仓库指定分支的目录；详见 [docs/DETAIL.md](docs/DETAIL.md)。
 
 ## 它不做什么
 

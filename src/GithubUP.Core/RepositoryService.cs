@@ -23,6 +23,10 @@ public sealed class RepoSession
     public List<GitHubTreeEntry> Files { get; set; } = new();
     public bool Truncated { get; set; }
     public bool IsEmpty { get; set; }
+    /// <summary>当前分支最新提交 SHA（上传时作为新提交的父提交）。</summary>
+    public string HeadCommitSha { get; set; } = string.Empty;
+    /// <summary>当前分支目录树 SHA（上传时作为 base_tree）。</summary>
+    public string TreeSha { get; set; } = string.Empty;
 }
 
 public sealed class EditableFile
@@ -45,6 +49,37 @@ public sealed class FileCommitOutcome
     public string ContentSha { get; set; } = string.Empty;
     public string CommitSha { get; set; } = string.Empty;
     public string? CommitHtmlUrl { get; set; }
+}
+
+public sealed class RepoUploadPreview
+{
+    public UploadPlan Plan { get; set; } = new();
+    public string TargetDirectory { get; set; } = string.Empty;
+    public List<string> TargetPaths { get; set; } = new();
+    public List<string> OverwrittenPaths { get; set; } = new();
+    public List<string> NewPaths { get; set; } = new();
+}
+
+public sealed class RepoUploadProgress
+{
+    public int CompletedFiles { get; set; }
+    public int TotalFiles { get; set; }
+    public string CurrentItem { get; set; } = string.Empty;
+    public long BytesDone { get; set; }
+    public long TotalBytes { get; set; }
+    public double Percent { get; set; }
+}
+
+public sealed class RepoUploadOutcome
+{
+    public int UploadedPaths { get; set; }
+    public int GeneratedCount { get; set; }
+    public long TotalBytes { get; set; }
+    public string CommitSha { get; set; } = string.Empty;
+    public string CommitHtmlUrl { get; set; } = string.Empty;
+    public string Branch { get; set; } = string.Empty;
+    public string Message { get; set; } = string.Empty;
+    public List<string> OverwrittenPaths { get; set; } = new();
 }
 
 /// <summary>把仓库的扁平 blob 列表整理成当前目录下的文件夹与文件（文件夹优先，按名称排序）。</summary>
@@ -192,6 +227,8 @@ public sealed class RepositoryService
 
             var tree = await api.GetTreeAsync(token, owner, repo, treeSha, recursive: true, ct).ConfigureAwait(false);
             session.Truncated = tree.Truncated;
+            session.HeadCommitSha = treeSha;
+            session.TreeSha = tree.Sha;
             session.Files = tree.Tree.Where(e => string.Equals(e.Type, "blob", StringComparison.OrdinalIgnoreCase)).ToList();
             return session;
         }
@@ -364,6 +401,173 @@ public sealed class RepositoryService
             }
 
             return new FileCommitOutcome { Action = "deleted", Path = normalized, ContentSha = commit.ContentSha, CommitSha = commit.CommitSha, CommitHtmlUrl = commit.CommitHtmlUrl };
+        }
+        finally
+        {
+            (api as IDisposable)?.Dispose();
+        }
+    }
+
+    /// <summary>预先展开将要上传到目标目录的本地文件与文件夹（忽略规则、空目录标记、敏感文件、覆盖清单），不上传任何内容。</summary>
+    public RepoUploadPreview PreviewUpload(RepoSession session, string? targetDirectory, IReadOnlyList<string> localPaths)
+    {
+        var settings = _settings.Current;
+        var dirRaw = (targetDirectory ?? string.Empty).Trim().Trim('/');
+        var normalizedDir = dirRaw.Length == 0 ? string.Empty : NormalizeRepoPath(dirRaw);
+        var plan = new UploadPlanner(new IgnoreMatcher(settings.ExtraIgnores)).Plan(new TaskRequest
+        {
+            Mode = UploadMode.Quick,
+            Paths = (localPaths ?? Array.Empty<string>()).ToList(),
+        });
+        var preview = new RepoUploadPreview { Plan = plan, TargetDirectory = normalizedDir };
+        var existing = new HashSet<string>(session.Files.Select(f => f.Path), StringComparer.Ordinal);
+        var targets = plan.Files.Select(f => RepositoryTree.Combine(normalizedDir, f.RelativePath)).ToList();
+        // 空目录标记：目标位置已经有同名 .gitkeep 时不重复加入，也不会被当作覆盖项。
+        foreach (var generated in plan.GeneratedPaths)
+        {
+            var marker = RepositoryTree.Combine(normalizedDir, generated);
+            if (!existing.Contains(marker))
+            {
+                targets.Add(marker);
+            }
+        }
+
+        preview.TargetPaths = targets;
+        foreach (var target in targets)
+        {
+            if (existing.Contains(target)) preview.OverwrittenPaths.Add(target);
+            else preview.NewPaths.Add(target);
+        }
+
+        return preview;
+    }
+
+    /// <summary>
+    /// 把本地文件/文件夹上传到仓库 session 的当前分支的目标目录：每个文件创建一个 blob，一次创建 tree 与 commit，
+    /// 最后用非强推方式更新分支引用。文件夹保留自己的名字，空目录上传 .gitkeep，同名远程文件会被本次提交覆盖（调用方需先让使用者确认）。
+    /// </summary>
+    public async Task<RepoUploadOutcome> UploadAsync(RepoSession session, RepoUploadPreview preview, string? message, bool allowSensitive = false, Action<RepoUploadProgress>? onProgress = null, CancellationToken ct = default)
+    {
+        if (session.IsEmpty || string.IsNullOrWhiteSpace(session.HeadCommitSha) || string.IsNullOrWhiteSpace(session.TreeSha))
+        {
+            throw new UploadException("invalid_args", "空仓库或缺少当前分支提交信息，暂时不能在这里上传。请先刷新仓库，或到「上传」页用快速上传推送第一次提交。");
+        }
+
+        var plan = preview.Plan;
+        if (plan.Errors.Count > 0)
+        {
+            throw new UploadException("invalid_args", string.Join("\n", plan.Errors));
+        }
+
+        if (plan.Conflicts.Count > 0)
+        {
+            throw new UploadException("name_conflict", string.Join("\n", plan.Conflicts));
+        }
+
+        if (plan.SensitiveFiles.Count > 0 && !allowSensitive)
+        {
+            var sample = string.Join("、", plan.SensitiveFiles.Take(6));
+            throw new UploadException("sensitive", $"发现疑似密钥或证书文件：{sample}。已停止，没有上传任何内容。如确认要上传这些文件，请在界面上再次确认后重试。");
+        }
+
+        var settings = _settings.Current;
+        var (owner, repo) = SplitRepo(session);
+        var (_, token) = _accounts.Resolve(session.AccountId);
+        var api = _apiFactory(settings);
+        try
+        {
+            var existing = new HashSet<string>(session.Files.Select(f => f.Path), StringComparer.Ordinal);
+            var targets = new List<(string TargetPath, string SourcePath, long Size, bool Marker)>();
+            foreach (var f in plan.Files)
+            {
+                targets.Add((RepositoryTree.Combine(preview.TargetDirectory, f.RelativePath), f.SourcePath, f.Size, false));
+            }
+
+            foreach (var g in plan.GeneratedPaths)
+            {
+                var target = RepositoryTree.Combine(preview.TargetDirectory, g);
+                if (!existing.Contains(target))
+                {
+                    targets.Add((target, string.Empty, 0, true));
+                }
+            }
+
+            if (targets.Count == 0)
+            {
+                throw new UploadException("invalid_args", "没有需要上传的新内容。");
+            }
+
+            var totalBytes = targets.Sum(t => t.Size);
+            long doneBytes = 0;
+            var index = 0;
+            string? emptyBlobSha = null;
+            var entries = new List<GitTreeUploadEntry>();
+            onProgress?.Invoke(new RepoUploadProgress { CompletedFiles = 0, TotalFiles = targets.Count, BytesDone = 0, TotalBytes = totalBytes, Percent = 0 });
+            foreach (var target in targets)
+            {
+                ct.ThrowIfCancellationRequested();
+                index++;
+                onProgress?.Invoke(new RepoUploadProgress { CompletedFiles = index - 1, TotalFiles = targets.Count, CurrentItem = target.TargetPath, BytesDone = doneBytes, TotalBytes = totalBytes, Percent = totalBytes > 0 ? doneBytes * 100.0 / totalBytes : (index - 1) * 100.0 / targets.Count });
+                string blobSha;
+                if (target.Marker)
+                {
+                    emptyBlobSha ??= await api.CreateBlobAsync(token, owner, repo, Array.Empty<byte>(), ct).ConfigureAwait(false);
+                    blobSha = emptyBlobSha;
+                }
+                else
+                {
+                    byte[] bytes;
+                    try
+                    {
+                        bytes = await File.ReadAllBytesAsync(target.SourcePath, ct).ConfigureAwait(false);
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                    {
+                        throw new UploadException("io", $"读取本地文件失败：{target.TargetPath}（{ex.Message}）");
+                    }
+
+                    if (bytes.LongLength > UploadPlanner.DefaultMaxFileBytes)
+                    {
+                        throw new UploadException("too_large", $"文件 {target.TargetPath} 为 {TaskManager.FormatBytes(bytes.LongLength)}，超过 100MB 的普通 Git 限制。");
+                    }
+
+                    blobSha = await api.CreateBlobAsync(token, owner, repo, bytes, ct).ConfigureAwait(false);
+                }
+
+                entries.Add(new GitTreeUploadEntry { Path = target.TargetPath, Sha = blobSha, Mode = "100644" });
+                doneBytes += target.Size;
+                onProgress?.Invoke(new RepoUploadProgress { CompletedFiles = index, TotalFiles = targets.Count, CurrentItem = target.TargetPath, BytesDone = doneBytes, TotalBytes = totalBytes, Percent = totalBytes > 0 ? doneBytes * 100.0 / totalBytes : index * 100.0 / targets.Count });
+            }
+
+            message = string.IsNullOrWhiteSpace(message) ? AppPaths.DefaultCommitMessage : message.Trim();
+            if (message.Length > 4000)
+            {
+                message = message[..4000];
+            }
+
+            string commitSha;
+            try
+            {
+                var treeSha = await api.CreateTreeAsync(token, owner, repo, session.TreeSha, entries, ct).ConfigureAwait(false);
+                commitSha = await api.CreateCommitAsync(token, owner, repo, message, treeSha, session.HeadCommitSha, settings.CommitAuthorName, settings.CommitAuthorEmail, ct).ConfigureAwait(false);
+                await api.UpdateRefAsync(token, owner, repo, session.Branch, commitSha, ct).ConfigureAwait(false);
+            }
+            catch (UploadException ex) when (ex.Code is "validation" or "conflict" or "not_found")
+            {
+                throw new UploadException("conflict", $"上传失败：分支 {session.Branch} 可能在你上传期间有了新的提交，或当前令牌没有更新该分支的权限。本次没有覆盖分支上的任何内容；请刷新仓库后重试。", ex.Detail);
+            }
+
+            return new RepoUploadOutcome
+            {
+                UploadedPaths = plan.Files.Count,
+                GeneratedCount = entries.Count - plan.Files.Count,
+                TotalBytes = plan.TotalBytes,
+                CommitSha = commitSha,
+                CommitHtmlUrl = session.Repo.HtmlUrl.TrimEnd('/') + "/commit/" + commitSha,
+                Branch = session.Branch,
+                Message = message,
+                OverwrittenPaths = preview.OverwrittenPaths,
+            };
         }
         finally
         {

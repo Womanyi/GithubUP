@@ -16,7 +16,7 @@
             <StackPanel>
                 <TextBlock Text="仓库" Style="{StaticResource H1}"/>
                 <TextBlock Margin="1,4,0,0" Style="{StaticResource Muted}" FontSize="13"
-                           Text="访问指定 GitHub 仓库：浏览目录与文件，在界面里直接新建、编辑、删除文本文件并提交。"/>
+                           Text="访问指定 GitHub 仓库：浏览目录与文件，上传本地文件/文件夹，也可新建、编辑、删除文本文件并提交。"/>
             </StackPanel>
         </DockPanel>
 
@@ -71,19 +71,20 @@
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto"/>
                         <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
                         <RowDefinition Height="*"/>
                     </Grid.RowDefinitions>
-                    <DockPanel Margin="14,10,10,8">
-                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-                            <Button x:Name="UpButton" Content="上一级" Style="{StaticResource SmallButton}" Click="UpButton_Click" Margin="0,0,6,0" IsEnabled="False"/>
-                            <Button x:Name="NewFileButton" Content="新建文件" Style="{StaticResource SmallButton}" Click="NewFileButton_Click" IsEnabled="False"/>
-                        </StackPanel>
-                        <TextBlock Text="目录与文件" FontSize="13.5" FontWeight="SemiBold" Foreground="{StaticResource TextBrush}" VerticalAlignment="Center"/>
-                    </DockPanel>
-                    <Border Grid.Row="1" Background="{StaticResource CodeBgBrush}" CornerRadius="7" Margin="10,0,10,8" Padding="9,6">
+                    <TextBlock Text="目录与文件" Margin="14,10,10,6" FontSize="13.5" FontWeight="SemiBold" Foreground="{StaticResource TextBrush}"/>
+                    <WrapPanel Grid.Row="1" Margin="10,0,10,7">
+                        <Button x:Name="UploadFilesButton" Content="上传文件" Style="{StaticResource SmallButton}" Click="UploadFilesButton_Click" IsEnabled="False" Margin="0,0,6,4"/>
+                        <Button x:Name="UploadFoldersButton" Content="上传文件夹" Style="{StaticResource SmallButton}" Click="UploadFoldersButton_Click" IsEnabled="False" Margin="0,0,6,4"/>
+                        <Button x:Name="NewFileButton" Content="新建文件" Style="{StaticResource SmallButton}" Click="NewFileButton_Click" IsEnabled="False" Margin="0,0,6,4"/>
+                        <Button x:Name="UpButton" Content="上一级" Style="{StaticResource SmallButton}" Click="UpButton_Click" IsEnabled="False" Margin="0,0,6,4"/>
+                    </WrapPanel>
+                    <Border Grid.Row="2" Background="{StaticResource CodeBgBrush}" CornerRadius="7" Margin="10,0,10,8" Padding="9,6">
                         <TextBlock x:Name="DirPathText" Text="/" FontFamily="Consolas, Microsoft YaHei UI" FontSize="12" Foreground="{StaticResource InkBrush}" TextTrimming="CharacterEllipsis"/>
                     </Border>
-                    <Border Grid.Row="2" BorderBrush="{StaticResource SoftBorderBrush}" BorderThickness="0,1,0,0">
+                    <Border Grid.Row="3" BorderBrush="{StaticResource SoftBorderBrush}" BorderThickness="0,1,0,0">
                         <Grid>
                             <ListBox x:Name="EntryList" Background="Transparent" BorderThickness="0" SelectionChanged="EntryList_SelectionChanged"
                                      ScrollViewer.VerticalScrollBarVisibility="Auto" Padding="6,6,6,8" HorizontalContentAlignment="Stretch">

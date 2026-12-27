@@ -12,6 +12,7 @@ internal static class RepositoryTests
     {
         add("仓库访问：分支/目录树/中文与二进制及超大文件只读规则", RepositoryBrowse);
         add("仓库编辑：新建/更新(SHA 保护)/删除都生成提交，路径与大小上限校验", RepositoryEdit);
+        add("仓库上传：本地文件与文件夹一次提交、空目录标记、覆盖、敏感拒绝与分支冲突", RepositoryUpload);
         add("仓库管理：修改仓库设置与删除仓库，权限错误透传", RepoAdminSettings);
         add("分支管理：创建、删除与默认分支保护", BranchAdmin);
         add("Release 管理：列出、创建、修改、删除附件与 Release", ReleaseAdmin);
@@ -166,6 +167,75 @@ internal static class RepositoryTests
         await Check.ThrowsAsync(() => admin.DeleteRepoAsync(null, "tester", "不存在"), null, "删除不存在的仓库报错");
     }
 
+    private static async Task RepositoryUpload()
+    {
+        var (api, repo, _, _, settings) = Setup("upload-files");
+        var local = Path.Combine(Path.GetDirectoryName(AppPaths.DataDir)!, "本地资料");
+        Program.DeleteDirHard(local);
+        Directory.CreateDirectory(local);
+        Program.WriteUtf8(Path.Combine(local, "新文件.txt"), "新内容：中文");
+        Program.WriteUtf8(Path.Combine(local, "资料夹", "子目录", "嵌套.txt"), "嵌套内容");
+        Directory.CreateDirectory(Path.Combine(local, "资料夹", "空目录"));
+        Program.WriteUtf8(Path.Combine(local, "资料夹", "node_modules", "x.js"), "ignored");
+        Program.WriteUtf8(Path.Combine(local, "说明.md"), "新的说明内容");
+        Program.WriteUtf8(Path.Combine(local, "id_rsa"), "private-key-should-not-upload-by-default");
+        api.AddRepo("tester", "demo");
+        api.AddFile("tester", "demo", "main", "docs/说明.md", "旧的说明内容");
+        api.AddFile("tester", "demo", "main", "docs/keep.txt", "保留");
+        var session = await repo.OpenAsync(null, "tester", "demo", null);
+        Check.True(!string.IsNullOrEmpty(session.HeadCommitSha) && !string.IsNullOrEmpty(session.TreeSha), "会话带有分支头提交与目录树 SHA");
+
+        var preview = repo.PreviewUpload(session, "docs", new List<string> { Path.Combine(local, "新文件.txt"), Path.Combine(local, "资料夹"), Path.Combine(local, "说明.md") });
+        Check.Equal("docs", preview.TargetDirectory, "目标目录");
+        Check.Equal(0, preview.Plan.Errors.Count + preview.Plan.Conflicts.Count, "上传计划有效");
+        Check.Equal(3, preview.Plan.Files.Count, "三个文件（嵌套文件夹保留结构）");
+        Check.Equal(1, preview.Plan.IgnoredCount, "node_modules 被忽略");
+        Check.True(preview.TargetPaths.Contains("docs/新文件.txt"), "散文件进入目标目录");
+        Check.True(preview.TargetPaths.Contains("docs/资料夹/子目录/嵌套.txt"), "文件夹保留自己的名字与嵌套结构");
+        Check.True(preview.TargetPaths.Contains("docs/资料夹/空目录/.gitkeep"), "空目录生成 .gitkeep");
+        Check.True(preview.TargetPaths.Contains("docs/说明.md"), "包含同名已有文件");
+        Check.True(preview.OverwrittenPaths.SequenceEqual(new[] { "docs/说明.md" }), "只有同名已有文件会被覆盖");
+        Check.True(preview.NewPaths.Contains("docs/新文件.txt") && preview.NewPaths.Contains("docs/资料夹/子目录/嵌套.txt"), "新文件清单");
+
+        var sensitivePreview = repo.PreviewUpload(session, "docs", new List<string> { Path.Combine(local, "id_rsa") });
+        Check.Equal(1, sensitivePreview.Plan.SensitiveFiles.Count, "疑似密钥被标记");
+        var commitsBefore = api.Commits.Count;
+        await Check.ThrowsAsync(() => repo.UploadAsync(session, sensitivePreview, null, allowSensitive: false), "sensitive", "未确认时拒绝上传疑似密钥");
+        Check.Equal(commitsBefore, api.Commits.Count, "拒绝时没有生成提交");
+
+        var progress = new List<RepoUploadProgress>();
+        var outcome = await repo.UploadAsync(session, preview, "仓库页上传测试", allowSensitive: false, onProgress: p => progress.Add(p));
+        Check.Equal(3, outcome.UploadedPaths, "上传 3 个文件");
+        Check.Equal(1, outcome.GeneratedCount, "1 个空目录标记");
+        Check.True(outcome.CommitSha.StartsWith("commit:", StringComparison.Ordinal) && outcome.CommitHtmlUrl.Contains("/commit/"), "返回提交编号与链接");
+        Check.Equal("仓库页上传测试", outcome.Message, "提交说明");
+        Check.True(outcome.OverwrittenPaths.Contains("docs/说明.md"), "结果列出被覆盖文件");
+        Check.Equal("upload", api.Commits[^1].Action, "一次上传只生成一个提交");
+        Check.Equal("ManYi（LuLu）", api.Commits[^1].AuthorName, "上传提交使用应用内作者");
+        Check.Equal("womanyi2023@outlook.com", api.Commits[^1].AuthorEmail, "上传提交作者邮箱");
+        Check.True(progress.Count >= 2 && progress[^1].Percent == 100, "进度回调到达 100%");
+        Check.Equal(commitsBefore + 1, api.Commits.Count, "全部文件与空目录标记合并在一个提交里");
+
+        var updated = await repo.OpenAsync(null, "tester", "demo", null);
+        Check.True(updated.HeadCommitSha != session.HeadCommitSha, "分支头已前进");
+        Check.Equal("新内容：中文", (await repo.ReadFileAsync(updated, "docs/新文件.txt")).Text, "散文件上传内容一致");
+        Check.Equal("嵌套内容", (await repo.ReadFileAsync(updated, "docs/资料夹/子目录/嵌套.txt")).Text, "嵌套文件夹上传内容一致");
+        var marker = await repo.ReadFileAsync(updated, "docs/资料夹/空目录/.gitkeep");
+        Check.Equal(0L, marker.Size, "空目录标记是零字节文件");
+        Check.Equal("新的说明内容", (await repo.ReadFileAsync(updated, "docs/说明.md")).Text, "同名远程文件被新内容覆盖");
+        Check.Equal("保留", (await repo.ReadFileAsync(updated, "docs/keep.txt")).Text, "未涉及的已有文件保持不变");
+        Check.True(!updated.Files.Any(f => f.Path.Contains("node_modules", StringComparison.Ordinal)), "被忽略内容没有上传");
+
+        var preview2 = repo.PreviewUpload(updated, "", new List<string> { Path.Combine(local, "新文件.txt") });
+        Check.Equal("新文件.txt", preview2.TargetPaths.Single(), "上传到根目录");
+        api.AddFile("tester", "demo", "main", "external.txt", "别人提交的新文件");
+        await Check.ThrowsAsync(() => repo.UploadAsync(updated, preview2, "冲突测试"), "conflict", "分支在会话打开后被更新时拒绝覆盖");
+        var after = await repo.OpenAsync(null, "tester", "demo", null);
+        Check.True(after.Files.Any(f => f.Path == "external.txt"), "外部提交的文件仍在");
+        Check.True(!after.Files.Any(f => f.Path == "新文件.txt"), "冲突时没有写入本次上传的文件");
+        await Check.ThrowsAsync(() => { repo.PreviewUpload(after, "../escape", new List<string> { Path.Combine(local, "新文件.txt") }); return Task.CompletedTask; }, "invalid_path", "非法目标目录被拒绝");
+    }
+
     private static async Task BranchAdmin()
     {
         var (api, repo, admin, _, _) = Setup("admin-branch");
@@ -195,15 +265,15 @@ internal static class RepositoryTests
         Check.Equal(1, list.Count, "列出一个 Release");
         Check.Equal(2, list[0].Assets.Count, "包含两个附件");
 
-        var created = await admin.CreateReleaseAsync(null, "tester", "demo", "v0.2.0", "", "新版本说明", true, true);
-        Check.Equal("v0.2.0", created.Name, "标题为空时默认等于 tag");
+        var created = await admin.CreateReleaseAsync(null, "tester", "demo", "v0.3.0", "", "新版本说明", true, true);
+        Check.Equal("v0.3.0", created.Name, "标题为空时默认等于 tag");
         Check.True(created.Draft && created.Prerelease, "草稿与预发布标记");
-        Check.Contains("/releases/tag/v0.2.0", created.HtmlUrl, "Release 链接");
-        await Check.ThrowsAsync(() => admin.CreateReleaseAsync(null, "tester", "demo", "v0.2.0", null, null, false, false), "release_exists", "重复 tag 不能创建 Release");
+        Check.Contains("/releases/tag/v0.3.0", created.HtmlUrl, "Release 链接");
+        await Check.ThrowsAsync(() => admin.CreateReleaseAsync(null, "tester", "demo", "v0.3.0", null, null, false, false), "release_exists", "重复 tag 不能创建 Release");
         await Check.ThrowsAsync(() => admin.CreateReleaseAsync(null, "tester", "demo", "bad..tag", null, null, false, false), "invalid_args", "非法 tag");
 
-        var updated = await admin.UpdateReleaseAsync(null, "tester", "demo", created.Id, "v0.2.0-rc1", "候选版", "正文已修改", false, true);
-        Check.Equal("v0.2.0-rc1", updated.TagName, "tag 可修改");
+        var updated = await admin.UpdateReleaseAsync(null, "tester", "demo", created.Id, "v0.3.0-rc1", "候选版", "正文已修改", false, true);
+        Check.Equal("v0.3.0-rc1", updated.TagName, "tag 可修改");
         Check.Equal("候选版", updated.Name, "标题可修改");
         Check.Equal("正文已修改", updated.Body, "正文可修改");
         Check.True(!updated.Draft && updated.Prerelease, "草稿可取消、预发布保持");
@@ -226,7 +296,7 @@ internal static class RepositoryTests
     {
         var handler = new FakeHttpHandler();
         using var http = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
-        var client = new GitHubClient(http, "https://api.github.com", "https://uploads.github.com", "GithubUP.Tests/0.2.0");
+        var client = new GitHubClient(http, "https://api.github.com", "https://uploads.github.com", "GithubUP.Tests/0.3.0");
         using var cts = new CancellationTokenSource();
         var token = cts.Token;
 
@@ -241,13 +311,17 @@ internal static class RepositoryTests
                 return FakeHttpHandler.Json(HttpStatusCode.Created, "{\"ref\":\"refs/heads/feature/x\",\"object\":{\"sha\":\"abc123\"}}");
             if (method == "DELETE" && path == "/repos/tester/demo/git/refs/heads/feature/x") return new HttpResponseMessage(HttpStatusCode.NoContent);
             if (method == "GET" && path == "/repos/tester/demo/releases")
-                return FakeHttpHandler.Json(HttpStatusCode.OK, "[{\"id\":42,\"tag_name\":\"v0.2.0\",\"name\":\"标题\",\"body\":\"正文\",\"draft\":false,\"prerelease\":true,\"html_url\":\"https://github.com/tester/demo/releases/tag/v0.2.0\",\"assets\":[{\"id\":7,\"name\":\"a.zip\",\"size\":12}]}]");
+                return FakeHttpHandler.Json(HttpStatusCode.OK, "[{\"id\":42,\"tag_name\":\"v0.3.0\",\"name\":\"标题\",\"body\":\"正文\",\"draft\":false,\"prerelease\":true,\"html_url\":\"https://github.com/tester/demo/releases/tag/v0.3.0\",\"assets\":[{\"id\":7,\"name\":\"a.zip\",\"size\":12}]}]");
             if (method == "POST" && path == "/repos/tester/demo/releases")
                 return FakeHttpHandler.Json(HttpStatusCode.Created, "{\"id\":43,\"tag_name\":\"v0.3.0\",\"name\":\"候选\",\"body\":\"说明\",\"draft\":true,\"prerelease\":true,\"html_url\":\"https://github.com/tester/demo/releases/tag/v0.3.0\"}");
             if (method == "PATCH" && path == "/repos/tester/demo/releases/43")
                 return FakeHttpHandler.Json(HttpStatusCode.OK, "{\"id\":43,\"tag_name\":\"v0.3.1\",\"name\":\"新标题\",\"body\":\"新正文\",\"draft\":false,\"prerelease\":true,\"html_url\":\"https://github.com/tester/demo/releases/tag/v0.3.1\"}");
             if (method == "DELETE" && path == "/repos/tester/demo/releases/43") return new HttpResponseMessage(HttpStatusCode.NoContent);
             if (method == "DELETE" && path == "/repos/tester/demo/releases/assets/7") return new HttpResponseMessage(HttpStatusCode.NoContent);
+            if (method == "POST" && path == "/repos/tester/demo/git/blobs") return FakeHttpHandler.Json(HttpStatusCode.Created, "{\"sha\":\"blobsha1\"}");
+            if (method == "POST" && path == "/repos/tester/demo/git/trees") return FakeHttpHandler.Json(HttpStatusCode.Created, "{\"sha\":\"treesha1\"}");
+            if (method == "POST" && path == "/repos/tester/demo/git/commits") return FakeHttpHandler.Json(HttpStatusCode.Created, "{\"sha\":\"commitsha1\"}");
+            if (method == "PATCH" && path == "/repos/tester/demo/git/refs/heads/main") return FakeHttpHandler.Json(HttpStatusCode.OK, "{\"ref\":\"refs/heads/main\",\"object\":{\"sha\":\"commitsha1\"}}");
             if (method == "PATCH" && path == "/repos/tester/conflict")
                 return FakeHttpHandler.Json(HttpStatusCode.Conflict, "{\"message\":\"sha does not match\"}");
             return FakeHttpHandler.Json(HttpStatusCode.NotFound, "{\"message\":\"Not Found\"}");
@@ -297,6 +371,51 @@ internal static class RepositoryTests
         await client.DeleteReleaseAssetAsync("t", "tester", "demo", 7, token);
         Check.Equal("DELETE /repos/tester/demo/releases/assets/7", handler.Requests[^1].Method + " " + new Uri(handler.Requests[^1].Url).AbsolutePath, "删除附件路径");
         await Check.ThrowsAsync(() => client.UpdateRepoAsync("t", "tester", "conflict", new Dictionary<string, object?> { ["description"] = "x" }, token), "conflict", "409 映射为 conflict");
+
+        // Git Data API：blob → tree（base_tree + 条目）→ commit（parent）→ 非强推更新引用
+        var payload = Encoding.UTF8.GetBytes("你好，Git Data");
+        var blobSha = await client.CreateBlobAsync("t", "tester", "demo", payload, token);
+        Check.Equal("blobsha1", blobSha, "create blob 响应");
+        var blobReq = handler.Requests[^1];
+        Check.Equal("POST /repos/tester/demo/git/blobs", blobReq.Method + " " + new Uri(blobReq.Url).AbsolutePath, "创建 blob 路径");
+        using (var bd = JsonDocument.Parse(blobReq.Body ?? "{}"))
+        {
+            Check.Equal("base64", bd.RootElement.GetProperty("encoding").GetString(), "blob 使用 base64 编码");
+            Check.Equal(Convert.ToBase64String(payload), bd.RootElement.GetProperty("content").GetString(), "blob 内容");
+        }
+        var treeSha = await client.CreateTreeAsync("t", "tester", "demo", "oldtree", new[] { new GitTreeUploadEntry { Path = "docs/新文件.md", Sha = "blobsha1" } }, token);
+        Check.Equal("treesha1", treeSha, "create tree 响应");
+        var treeReq = handler.Requests[^1];
+        Check.Equal("POST /repos/tester/demo/git/trees", treeReq.Method + " " + new Uri(treeReq.Url).AbsolutePath, "创建 tree 路径");
+        using (var td = JsonDocument.Parse(treeReq.Body ?? "{}"))
+        {
+            Check.Equal("oldtree", td.RootElement.GetProperty("base_tree").GetString(), "base_tree 保持已有内容");
+            var first = td.RootElement.GetProperty("tree")[0];
+            Check.Equal("docs/新文件.md", first.GetProperty("path").GetString(), "tree 条目路径");
+            Check.Equal("100644", first.GetProperty("mode").GetString(), "普通文件模式");
+            Check.Equal("blob", first.GetProperty("type").GetString(), "tree 条目类型");
+            Check.Equal("blobsha1", first.GetProperty("sha").GetString(), "tree 条目 blob SHA");
+        }
+        var commitSha = await client.CreateCommitAsync("t", "tester", "demo", "提交说明", "treesha1", "parentsha1", "ManYi（LuLu）", "womanyi2023@outlook.com", token);
+        Check.Equal("commitsha1", commitSha, "create commit 响应");
+        var commitReq = handler.Requests[^1];
+        Check.Equal("POST /repos/tester/demo/git/commits", commitReq.Method + " " + new Uri(commitReq.Url).AbsolutePath, "创建 commit 路径");
+        using (var cd = JsonDocument.Parse(commitReq.Body ?? "{}"))
+        {
+            Check.Equal("treesha1", cd.RootElement.GetProperty("tree").GetString(), "commit 指向新 tree");
+            Check.Equal("parentsha1", cd.RootElement.GetProperty("parents")[0].GetString(), "commit 只有一个父提交");
+            Check.Equal("提交说明", cd.RootElement.GetProperty("message").GetString(), "commit 说明");
+            Check.Equal("ManYi（LuLu）", cd.RootElement.GetProperty("author").GetProperty("name").GetString(), "commit 作者");
+            Check.Equal("womanyi2023@outlook.com", cd.RootElement.GetProperty("committer").GetProperty("email").GetString(), "commit 提交者邮箱");
+        }
+        await client.UpdateRefAsync("t", "tester", "demo", "main", "commitsha1", token);
+        var refReq = handler.Requests[^1];
+        Check.Equal("PATCH /repos/tester/demo/git/refs/heads/main", refReq.Method + " " + new Uri(refReq.Url).AbsolutePath, "更新分支引用路径");
+        using (var rd = JsonDocument.Parse(refReq.Body ?? "{}"))
+        {
+            Check.Equal("commitsha1", rd.RootElement.GetProperty("sha").GetString(), "引用指向新提交");
+            Check.True(!rd.RootElement.GetProperty("force").GetBoolean(), "force=false 禁止强推");
+        }
     }
 
     private static async Task LoopbackOps()
@@ -360,6 +479,29 @@ internal static class RepositoryTests
         using (var del = await Op(new { action = "file.delete", owner = "tester", repo = "demo", path = "README.md", sha = readSha, message = "回环删除" }))
         {
             Check.Equal("deleted", del.RootElement.GetProperty("commit").GetProperty("action").GetString(), "file.delete 成功");
+        }
+
+        var uploadSrc = Path.Combine(Path.GetDirectoryName(AppPaths.DataDir)!, "回环本地");
+        Program.DeleteDirHard(uploadSrc);
+        Directory.CreateDirectory(uploadSrc);
+        Program.WriteUtf8(Path.Combine(uploadSrc, "回环上传.txt"), "来自回环上传的新文件");
+        Program.WriteUtf8(Path.Combine(uploadSrc, "回环文件夹", "内层.txt"), "文件夹内容");
+        using (var uploaded = await Op(new { action = "repo.upload", owner = "tester", repo = "demo", path = "docs", paths = new[] { Path.Combine(uploadSrc, "回环上传.txt"), Path.Combine(uploadSrc, "回环文件夹") }, message = "回环上传文件和文件夹" }))
+        {
+            var commit = uploaded.RootElement.GetProperty("commit");
+            Check.Equal("upload", commit.GetProperty("action").GetString(), "repo.upload 动作");
+            Check.Equal(2, commit.GetProperty("files").GetInt32(), "repo.upload 上传文件数");
+            Check.Equal("docs", commit.GetProperty("path").GetString(), "repo.upload 目标目录");
+            Check.Contains("/commit/", commit.GetProperty("commitUrl").GetString() ?? "", "repo.upload 返回提交链接");
+            Check.Equal("回环上传文件和文件夹", api.Commits[^1].Message, "repo.upload 提交说明");
+        }
+        using (var read = await Op(new { action = "file.read", owner = "tester", repo = "demo", path = "docs/回环上传.txt" }))
+        {
+            Check.Equal("来自回环上传的新文件", read.RootElement.GetProperty("file").GetProperty("text").GetString(), "repo.upload 后文件可读");
+        }
+        using (var read = await Op(new { action = "file.read", owner = "tester", repo = "demo", path = "docs/回环文件夹/内层.txt" }))
+        {
+            Check.Equal("文件夹内容", read.RootElement.GetProperty("file").GetProperty("text").GetString(), "repo.upload 文件夹内容正确");
         }
 
         using (var branch = await Op(new { action = "branch.create", owner = "tester", repo = "demo", branch = "dev" }))

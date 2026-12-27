@@ -214,6 +214,8 @@ internal sealed class FakeRepositoryApi : IGitHubAdminApi
         public Dictionary<string, Dictionary<string, FakeFile>> Branches { get; } = new(StringComparer.Ordinal);
         public Dictionary<string, string> BranchHeads { get; } = new(StringComparer.Ordinal);
         public Dictionary<string, string> HeadBranch { get; } = new(StringComparer.Ordinal);
+        public Dictionary<string, Dictionary<string, FakeFile>> Snapshots { get; } = new(StringComparer.Ordinal);
+        public Dictionary<string, byte[]> Blobs { get; } = new(StringComparer.Ordinal);
         public List<GitHubRelease> Releases { get; } = new();
     }
 
@@ -231,6 +233,18 @@ internal sealed class FakeRepositoryApi : IGitHubAdminApi
     }
 
     private readonly Dictionary<string, RepoState> _repos = new(StringComparer.OrdinalIgnoreCase);
+    private sealed class PendingCommit
+    {
+        public string Owner { get; init; } = string.Empty;
+        public string Repo { get; init; } = string.Empty;
+        public string TreeSha { get; init; } = string.Empty;
+        public string ParentSha { get; init; } = string.Empty;
+        public string Message { get; init; } = string.Empty;
+        public string AuthorName { get; init; } = string.Empty;
+        public string AuthorEmail { get; init; } = string.Empty;
+    }
+
+    private readonly Dictionary<string, PendingCommit> _pendingCommits = new(StringComparer.Ordinal);
     private long _nextId = 9000;
     public List<CommitRecord> Commits { get; } = new();
     public List<string> Calls { get; } = new();
@@ -239,6 +253,9 @@ internal sealed class FakeRepositoryApi : IGitHubAdminApi
 
     private static string Key(string owner, string repo) => owner + "/" + repo;
     private static string Sha(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+    private static Dictionary<string, FakeFile> CloneFiles(Dictionary<string, FakeFile> source) =>
+        source.ToDictionary(p => p.Key, p => new FakeFile { Bytes = p.Value.Bytes.ToArray(), Sha = p.Value.Sha }, StringComparer.Ordinal);
+    private static void SaveSnapshot(RepoState state, string branch) => state.Snapshots["tree:" + state.BranchHeads[branch]] = CloneFiles(state.Branches[branch]);
 
     public GitHubRepo AddRepo(string owner, string repo, bool isPrivate = false, string defaultBranch = "main")
     {
@@ -249,6 +266,7 @@ internal sealed class FakeRepositoryApi : IGitHubAdminApi
         state.Branches[defaultBranch] = new Dictionary<string, FakeFile>(StringComparer.Ordinal);
         state.BranchHeads[defaultBranch] = $"seed:{owner}/{repo}:{defaultBranch}";
         state.HeadBranch[state.BranchHeads[defaultBranch]] = defaultBranch;
+        SaveSnapshot(state, defaultBranch);
         _repos[Key(owner, repo)] = state;
         return state.Repo;
     }
@@ -261,8 +279,11 @@ internal sealed class FakeRepositoryApi : IGitHubAdminApi
             throw new InvalidOperationException("fake branch missing: " + branch);
         }
 
-        state.Branches[branch][path] = new FakeFile { Bytes = bytes, Sha = Sha(bytes) };
+        var sha = Sha(bytes);
+        state.Blobs[sha] = bytes.ToArray();
+        state.Branches[branch][path] = new FakeFile { Bytes = bytes, Sha = sha };
         BumpHead(state, branch);
+        SaveSnapshot(state, branch);
     }
 
     public void AddFile(string owner, string repo, string branch, string path, string text) => AddFile(owner, repo, branch, path, Encoding.UTF8.GetBytes(text));
@@ -273,6 +294,7 @@ internal sealed class FakeRepositoryApi : IGitHubAdminApi
         state.Branches[branch] = state.Branches[fromBranch].ToDictionary(p => p.Key, p => new FakeFile { Bytes = p.Value.Bytes.ToArray(), Sha = p.Value.Sha }, StringComparer.Ordinal);
         state.BranchHeads[branch] = $"seed:{owner}/{repo}:{branch}";
         state.HeadBranch[state.BranchHeads[branch]] = branch;
+        SaveSnapshot(state, branch);
     }
 
     public GitHubRelease AddRelease(string owner, string repo, string tag, string? name = null, string? body = null, bool draft = false, bool prerelease = false, params string[] assetNames)
@@ -342,7 +364,7 @@ internal sealed class FakeRepositoryApi : IGitHubAdminApi
 
         var tree = new GitHubTree
         {
-            Sha = treeShaOrRef,
+            Sha = "tree:" + treeShaOrRef,
             Truncated = false,
             Tree = state.Branches[branch].Select(p => new GitHubTreeEntry { Path = p.Key, Type = "blob", Sha = p.Value.Sha, Size = p.Value.Bytes.Length }).ToList(),
         };
@@ -398,10 +420,12 @@ internal sealed class FakeRepositoryApi : IGitHubAdminApi
         var oldHead = state.BranchHeads[branch];
         var file = new FakeFile { Bytes = bytes, Sha = Sha(bytes) };
         files[path] = file;
+        state.Blobs[file.Sha] = bytes.ToArray();
         var commitSha = "commit:" + Guid.NewGuid().ToString("N");
         state.BranchHeads[branch] = commitSha;
         state.HeadBranch[commitSha] = branch;
         state.HeadBranch.Remove(oldHead);
+        SaveSnapshot(state, branch);
         Commits.Add(new CommitRecord { Owner = owner, Repo = repo, Branch = branch, Path = path, Action = action, Message = message, AuthorName = authorName, AuthorEmail = authorEmail, CommitSha = commitSha });
         return Task.FromResult(new GitHubFileCommit { Action = action, Path = path, ContentSha = file.Sha, CommitSha = commitSha, CommitHtmlUrl = $"https://github.com/{owner}/{repo}/commit/{commitSha}" });
     }
@@ -426,8 +450,87 @@ internal sealed class FakeRepositoryApi : IGitHubAdminApi
         state.BranchHeads[branch] = commitSha;
         state.HeadBranch[commitSha] = branch;
         state.HeadBranch.Remove(oldHead);
+        SaveSnapshot(state, branch);
         Commits.Add(new CommitRecord { Owner = owner, Repo = repo, Branch = branch, Path = path, Action = "deleted", Message = message, AuthorName = authorName, AuthorEmail = authorEmail, CommitSha = commitSha });
         return Task.FromResult(new GitHubFileCommit { Action = "deleted", Path = path, ContentSha = string.Empty, CommitSha = commitSha, CommitHtmlUrl = $"https://github.com/{owner}/{repo}/commit/{commitSha}" });
+    }
+
+    public Task<string> CreateBlobAsync(string token, string owner, string repo, byte[] content, CancellationToken ct)
+    {
+        Calls.Add("CreateBlob");
+        var state = GetState(owner, repo);
+        var sha = Sha(content);
+        state.Blobs[sha] = content.ToArray();
+        return Task.FromResult(sha);
+    }
+
+    public Task<string> CreateTreeAsync(string token, string owner, string repo, string baseTreeSha, IReadOnlyList<GitTreeUploadEntry> entries, CancellationToken ct)
+    {
+        Calls.Add("CreateTree");
+        var state = GetState(owner, repo);
+        if (!state.Snapshots.TryGetValue(baseTreeSha, out var baseFiles))
+        {
+            throw new UploadException("not_found", "Not Found");
+        }
+
+        var files = CloneFiles(baseFiles);
+        foreach (var entry in entries)
+        {
+            if (!state.Blobs.TryGetValue(entry.Sha, out var bytes))
+            {
+                throw new UploadException("validation", "blob missing: " + entry.Sha);
+            }
+
+            files[entry.Path] = new FakeFile { Bytes = bytes.ToArray(), Sha = entry.Sha };
+        }
+
+        var treeSha = "tree:" + Guid.NewGuid().ToString("N");
+        state.Snapshots[treeSha] = files;
+        return Task.FromResult(treeSha);
+    }
+
+    public Task<string> CreateCommitAsync(string token, string owner, string repo, string message, string treeSha, string parentSha, string authorName, string authorEmail, CancellationToken ct)
+    {
+        Calls.Add("CreateCommit");
+        var state = GetState(owner, repo);
+        if (!state.Snapshots.ContainsKey(treeSha))
+        {
+            throw new UploadException("validation", "tree missing");
+        }
+
+        var commitSha = "commit:" + Guid.NewGuid().ToString("N");
+        _pendingCommits[commitSha] = new PendingCommit { Owner = owner, Repo = repo, TreeSha = treeSha, ParentSha = parentSha, Message = message, AuthorName = authorName, AuthorEmail = authorEmail };
+        return Task.FromResult(commitSha);
+    }
+
+    public Task UpdateRefAsync(string token, string owner, string repo, string branch, string commitSha, CancellationToken ct)
+    {
+        Calls.Add("UpdateRef");
+        var state = GetState(owner, repo);
+        if (!_pendingCommits.TryGetValue(commitSha, out var pending) || !string.Equals(pending.Owner, owner, StringComparison.OrdinalIgnoreCase) || !string.Equals(pending.Repo, repo, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new UploadException("validation", "Object does not exist");
+        }
+
+        if (!state.Branches.ContainsKey(branch))
+        {
+            throw new UploadException("not_found", "Branch not found");
+        }
+
+        if (!string.Equals(pending.ParentSha, state.BranchHeads[branch], StringComparison.Ordinal))
+        {
+            throw new UploadException("validation", "Update is not a fast forward");
+        }
+
+        var oldHead = state.BranchHeads[branch];
+        state.Branches[branch] = CloneFiles(state.Snapshots[pending.TreeSha]);
+        state.BranchHeads[branch] = commitSha;
+        state.HeadBranch[commitSha] = branch;
+        state.HeadBranch.Remove(oldHead);
+        state.Snapshots["tree:" + commitSha] = CloneFiles(state.Branches[branch]);
+        Commits.Add(new CommitRecord { Owner = owner, Repo = repo, Branch = branch, Path = string.Empty, Action = "upload", Message = pending.Message, AuthorName = pending.AuthorName, AuthorEmail = pending.AuthorEmail, CommitSha = commitSha });
+        _pendingCommits.Remove(commitSha);
+        return Task.CompletedTask;
     }
 
     public Task<GitHubRepo> UpdateRepoAsync(string token, string owner, string repo, IDictionary<string, object?> fields, CancellationToken ct)

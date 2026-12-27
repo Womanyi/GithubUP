@@ -1,5 +1,5 @@
 GithubUP · 第三方与资源版权声明
-版本：随 GithubUP 0.2.0 发布（2026-12-27）
+版本：随 GithubUP 0.3.0 发布（2026-12-27）
 开发者：ManYi（LuLu）　womanyi2023@outlook.com
 
 GithubUP 本身按 GPL-3.0-or-later 发布，版权所有 © 2026 ManYi（LuLu）。

@@ -13,7 +13,7 @@
 | 快速上传 | 选择文件、文件夹或混合多选，提交到指定仓库分支；仓库不存在时自动创建（默认公开，可显式私人）。只在 GithubUP 数据目录准备临时副本，不污染原文件夹。 |
 | 仓库同步 | 在已有本地 Git 仓库里 `add / commit / push`；分支分歧时停下，绝不强推。 |
 | 发布附件 | 文件按原名、文件夹先打成一个 `.zip`，上传为 Release 附件；同名附件询问覆盖或自动改名。 |
-| 访问与编辑仓库 | 在「仓库」页访问指定仓库：切换分支、浏览目录与文件、新建/编辑/删除 UTF-8 文本文件（图形式界面、每次提交带说明、SHA 冲突保护）；可修改仓库描述/主页/可见性/归档，输入完整仓库名并确认后可永久删除仓库。 |
+| 访问与编辑仓库 | 在「仓库」页访问指定仓库：切换分支、浏览目录与文件、新建/编辑/删除 UTF-8 文本文件（图形式界面、每次提交带说明、SHA 冲突保护）；**在当前目录直接上传本地文件或文件夹（保留文件夹名与结构、空目录生成 `.gitkeep`，多个文件合成一个提交）**；可修改仓库描述/主页/可见性/归档，输入完整仓库名并确认后可永久删除仓库。 |
 | Releases 管理 | 在「Releases」页列出、新建、修改（tag/标题/正文/草稿/预发布）、删除 Release（保留 git tag）与删除单个附件；「上传附件到此 Release →」带入发布附件模式上传文件/文件夹 zip。 |
 
 核心约束：Token 只在 GithubUP 内用 Windows DPAPI 加密保存，日志与界面只出现后四位或 `***`；单文件超过 100MB 不进入普通 Git 提交；疑似密钥文件名会先警告或直接拒绝；取消令牌贯穿 HTTP 与 git 子进程；卸载连同 `%AppData%\GithubUP` 一并删除，不保留账号。图形编辑只支持 UTF-8 文本（约 1MB 以内）；修改/删除仓库与管理 Releases 需要令牌具备对应权限（如 Administration 写权限、`delete_repo`），权限不足时原样返回 GitHub 原因。
@@ -62,12 +62,12 @@ $env:GITHUBUP_PUBLISH_TOKEN = 'github_pat_...'   # 或经典 ghp_...
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\publish-github.ps1
 ```
 
-脚本会确保私人仓库 `GithubUP` 存在、把源码提交并推送到默认分支，创建/复用 `v0.2.0` Release，并上传两个 fdd 附件；也可在软件里添加令牌后直接用「上传 / 发布附件」完成。
+脚本会确保私人仓库 `GithubUP` 存在、把源码提交并推送到默认分支，创建/复用 `v0.3.0` Release，并上传两个 fdd 附件；也可在软件里添加令牌后直接用「上传 / 发布附件」完成。
 
 产物（只输出框架依赖版，不产出自包含 .NET 运行时版本）：
 
-- `pack/GithubUP-0.2.0-win-x64-fdd-setup.exe`（Inno Setup，当前用户安装，无需管理员，安装过程不联网）
-- `pack/GithubUP-0.2.0-win-x64-fdd-portable.7z`（解压即用，不写注册表，不自动启用扩展）
+- `pack/GithubUP-0.3.0-win-x64-fdd-setup.exe`（Inno Setup，当前用户安装，无需管理员，安装过程不联网）
+- `pack/GithubUP-0.3.0-win-x64-fdd-portable.7z`（解压即用，不写注册表，不自动启用扩展）
 
 两个包都是**框架依赖版**：不包含 .NET 运行时，目标电脑需已安装 .NET 8 Desktop Runtime（x64）；包内包含程序本体（约 1 MB 级）+ 内置完整 PortableGit（`git\`）+ 扩展文件夹（`extensions\Dsh-GitHub-UP\`）+ `docs\`。开发机使用本机已有的 .NET 8 SDK 编译、测试与发布，不需要联网下载运行库。
 
@@ -75,10 +75,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\publish-github.ps1
 
 ## 扩展 Dsh-GitHub-UP
 
-- 包名 `@local/dsh-github-up`，版本 0.2.0，插件行 id `dsh-github-up`，显示名 `Dsh-GitHub-UP`，`engines.dsh: ^0.4.0-rc.1`。
+- 包名 `@local/dsh-github-up`，版本 0.3.0，插件行 id `dsh-github-up`，显示名 `Dsh-GitHub-UP`，`engines.dsh: ^0.4.0-rc.1`。
 - 注册工具 `github_up`（调用即执行，不再二次确认），用 `action` 选择操作，默认/省略 `action=upload`：
   - `upload`（省略 action）：`mode=quick/sync/release` + `paths`、`owner`、`repo`、`branch`/`tag`、`message`、`visibility`（省略或 public 即公开，只有显式 private 才是私人）。
-  - 仓库：`repo.get`（仓库信息+分支+文件树）、`repo.update`（description/homepage/visibility/archived）、`repo.delete`（必须 `confirm=true`）。
+  - 仓库：`repo.get`（仓库信息+分支+文件树）、`repo.update`（description/homepage/visibility/archived）、`repo.delete`（必须 `confirm=true`）、`repo.upload`（`paths` 本地文件/文件夹一次提交上传到 `branch` 的 `path` 目标目录，可选 `message`；文件夹保留自身名字、空目录生成 `.gitkeep`）。
   - 文件：`file.read`（path、可选 branch）、`file.write`（path、content，新建省略 sha，更新传当前 sha，可带 message/branch）、`file.delete`（path、sha、可选 message/branch）。
   - 分支：`branch.create`（branch，可选 from）、`branch.delete`（branch；不允许删除默认分支）。
   - Releases：`release.list`、`release.create`（tag/name/body/draft/prerelease）、`release.update`（releaseId + 要修改的字段）、`release.delete`（releaseId 且 `confirm=true`）、`release.delete_asset`（assetId 且 `confirm=true`）；上传 Release 附件仍用 `mode=release`。
@@ -95,7 +95,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\publish-github.ps1
 
 ## 测试
 
-`src/GithubUP.Tests` 是一个无第三方依赖的控制台测试程序（28 项），覆盖：脱敏；仓库名/所有者/分支/tag 校验；忽略规则；规划器（混合、冲突、上限、Release、数据目录保护）；DPAPI 账号保险箱；设置与历史；GitHub API 错误映射与流式上传 Content-Length；回环鉴权；快速上传整合（本地裸仓库远端、中文路径、`.gitkeep`、提交作者）；远程分支已存在不强推；仓库同步整合（无改动不造空提交、分歧不覆盖远程）；取消；Release 整合（zip、自动改名、旧附件保留）；扩展状态判定；**仓库访问/目录树/文本与二进制只读；新建/更新（SHA 保护）/删除文件与提交说明；仓库设置修改/删除与权限提示；分支创建/删除与默认分支保护；Release 列出/创建/修改/删除附件/删除；管理 API 的 HTTP 方法与冲突映射；回环 `/v1/ops` 的鉴权、`confirm=true` 保护与全部操作**。测试只用临时数据目录、内存 Fake API、模拟 HTTP 与本地裸仓库，**不会启用/停用/修改已安装的 GithubUP 应用或已登记的 DSH 插件**。
+`src/GithubUP.Tests` 是一个无第三方依赖的控制台测试程序（29 项），覆盖：脱敏；仓库名/所有者/分支/tag 校验；忽略规则；规划器（混合、冲突、上限、Release、数据目录保护）；DPAPI 账号保险箱；设置与历史；GitHub API 错误映射与流式上传 Content-Length；回环鉴权；快速上传整合（本地裸仓库远端、中文路径、`.gitkeep`、提交作者）；远程分支已存在不强推；仓库同步整合（无改动不造空提交、分歧不覆盖远程）；取消；Release 整合（zip、自动改名、旧附件保留）；扩展状态判定；**仓库访问/目录树/文本与二进制只读；新建/更新（SHA 保护）/删除文件与提交说明；仓库设置修改/删除与权限提示；分支创建/删除与默认分支保护；Release 列出/创建/修改/删除附件/删除；管理 API 的 HTTP 方法与冲突映射；仓库上传（文件/文件夹/空目录 `.gitkeep`/忽略/覆盖确认/疑似密钥/分支冲突）与 Git Data API（blob→tree→commit→非强推引用）；回环 `/v1/ops` 的鉴权、`confirm=true` 保护与全部操作**。测试只用临时数据目录、内存 Fake API、模拟 HTTP 与本地裸仓库，**不会启用/停用/修改或启动已安装的 GithubUP 应用与已登记的 DSH 插件**。
 
 ```powershell
 dotnet run --project src\GithubUP.Tests -c Release
